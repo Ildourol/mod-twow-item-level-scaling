@@ -18,6 +18,7 @@ public:
     void OnLoadCustomDatabaseTable() override;
     void OnAfterConfigLoad(bool reload) override;
     void OnUpdate(uint32 diff) override;
+    void OnShutdown() override;
 };
 
 void AddItemScalingWorldScripts();

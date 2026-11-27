@@ -16,3 +16,8 @@ bin/
 .vs/
 .idea/
 .vscode/
+.orchestration/
+docs/
+__pycache__/
+*.pyc
+*.log

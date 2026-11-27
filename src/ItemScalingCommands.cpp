@@ -128,10 +128,9 @@ namespace
 
             if (subcmd == "reload")
             {
-                sItemScalingConfig->Load(true);
                 if (handler)
                 {
-                    handler->SendSysMessage("|cff00ff00[ItemScaling] Configuration reloaded successfully.|r");
+                    handler->SendSysMessage("|cff00ff00[ItemScaling] Configuration changes take effect after a worldserver restart.|r");
                 }
                 return false;
             }
@@ -196,9 +195,10 @@ namespace
             handler->PSendSysMessage("Allocated Synthetic Entries: |cff00ff00%u|r", static_cast<uint32>(sItemScalingRegistry->GetSyntheticEntryCount()));
 
             auto live = sItemScalingLive->GetDiagnostics();
-            handler->PSendSysMessage("Live Scaling: %s | Available slots: %u", live.enabled ? "|cff00ff00Active|r" : "|cffff0000Inactive|r", static_cast<uint32>(live.available));
-            handler->PSendSysMessage("Live Variants: Pending=%u Durable=%u Ready=%u | Failures=%u",
-                static_cast<uint32>(live.pending), static_cast<uint32>(live.durable), static_cast<uint32>(live.ready), static_cast<uint32>(live.failures));
+            handler->PSendSysMessage("Variant staging: %s | Remaining staging capacity: %u", live.enabled ? "|cff00ff00Active|r" : "|cffff0000Inactive|r", static_cast<uint32>(live.available));
+            handler->PSendSysMessage("Variants: Queued=%u Accepted this run=%u Durable=%u Loaded=%u",
+                static_cast<uint32>(live.queued), static_cast<uint32>(live.pending),
+                static_cast<uint32>(live.durable), static_cast<uint32>(live.ready));
             handler->SendSysMessage("|cffaaaaaaUsage: .itemscaling preview <itemId> [targetLevel]|r");
         }
 
@@ -320,18 +320,22 @@ namespace
             uint8 origRef = ItemScalingFormula::GetNativeReferenceLevel(proto);
             uint16 targetIlvl = sItemScalingBaseline->CalculateTargetItemLevel(proto, static_cast<uint8>(targetLvl), origRef);
 
+            uint32 stagedEntry = 0;
+            bool alreadyCommitted = false;
             uint32 variantEntry = sItemScalingRegistry->FindOrRequestVariant(
                 proto,
                 static_cast<uint8>(targetLvl),
                 targetIlvl,
                 sItemScalingConfig->FormulaVersion,
                 static_cast<uint8>(targetLvl),
-                0
+                0,
+                &stagedEntry,
+                &alreadyCommitted
             );
 
             if (variantEntry != 0)
             {
-                handler->PSendSysMessage("|cff00ff00[ItemScaling] Successfully generated variant %u for '%s' (Base %u) -> Target Lv %u (Ilvl %u)|r",
+                handler->PSendSysMessage("|cff00ff00[ItemScaling] Loaded variant %u for '%s' (Base %u) -> Target Lv %u (Ilvl %u)|r",
                     variantEntry, proto->Name1.c_str(), proto->ItemId, targetLvl, targetIlvl);
                 if (handler->GetSession() && handler->GetSession()->GetPlayer())
                 {
@@ -340,6 +344,17 @@ namespace
                     {
                         handler->SendSysMessage("|cffff8000[ItemScaling] Warning: Could not add item to bags (inventory full).|r");
                     }
+                }
+            }
+            else if (stagedEntry != 0)
+            {
+                if (alreadyCommitted)
+                {
+                    handler->PSendSysMessage("[ItemScaling] Variant %u is already durably saved in the database. Restart the worldserver to load it.", stagedEntry);
+                }
+                else
+                {
+                    handler->PSendSysMessage("[ItemScaling] Variant request %u queued for persistence. It becomes available after persistence and a worldserver restart.", stagedEntry);
                 }
             }
             else

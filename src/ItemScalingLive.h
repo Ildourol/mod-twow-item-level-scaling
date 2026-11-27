@@ -27,12 +27,10 @@ public:
     ~ItemScalingLive();
 
     bool RecoverStagedTemplates(); // startup, before ObjectMgr loads items
-    bool ReserveSlots();          // startup, pre-allocates live generation template slots
     void Initialize();
     void Update(uint32 diff);
     void IncludeOwnedEntries(std::unordered_set<uint32>& entries) const;
 
-    uint32 FindOrRequest(ItemPrototype const& base, VariantKey const& key, uint8 playerLevel);
     uint32 Find(VariantKey const& key) const;
     bool IsReserved(uint32 entry) const;
     void BeginLoot(Loot const& loot, Player const& owner);
@@ -46,10 +44,10 @@ public:
     {
         bool enabled{false};
         std::size_t available{0};
+        std::size_t queued{0};
         std::size_t pending{0};
         std::size_t durable{0};
         std::size_t ready{0};
-        uint64 failures{0};
     };
     Diagnostics GetDiagnostics() const;
 

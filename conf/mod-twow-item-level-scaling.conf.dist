@@ -5,6 +5,8 @@
 
 [ModuleConf]
 
+# ItemScaling settings take effect at worldserver startup.
+
 ###################################################################################################
 # GENERAL MODULE CONFIGURATION
 ###################################################################################################
@@ -300,6 +302,41 @@ ItemScaling.UseAutoBalanceSettings = 0
 # LIVE GENERATION, PERSISTENCE & RESERVED SLOTS
 ###################################################################################################
 
+#
+#    ItemScaling.Live.Enable
+#        Description: Save new variants during gameplay so the core can load them at the next startup.
+#                     NOTE: All Live.* settings are loaded at startup and require a server restart to change.
+#        Default:     1 - Enabled (new variants become available after restart)
+#                     0 - Disabled (only pre-existing scaled_item_variant entries are used)
+#
+#    ItemScaling.Live.GenerationMode
+#        Description: Generation timing strategy when Live.Enable = 1.
+#                     1 - Save variants during bounded prewarm and on demand
+#                     2 - Save variants on demand (default)
+#        Range:       1 - 2
+#
+#    ItemScaling.Live.ReservedSlots
+#        Description: Retained for compatibility. The core loads persisted prototypes at startup.
+#        Default:     4096
+#        Range:       0 - 250000
+#
+#    ItemScaling.Live.MaxPendingVariants
+#        Description: Maximum accepted variants per run, including requests awaiting persistence.
+#        Default:     4096
+#        Range:       1 - 250000
+#
+#    ItemScaling.Live.MaxPublishPerTick
+#        Description: Maximum prewarm attempts (Mode 1) and async cold persistence
+#                     dispatches per world update tick (0 uses default 64 for persistence).
+#        Default:     64
+#        Range:       0 - 256
+#
+#    ItemScaling.Live.LootWaitTimeoutMs
+#        Description: Retained for compatibility. Loot uses the original item while awaiting restart.
+#        Default:     10000
+#        Range:       1000 - 60000
+#
+
 ItemScaling.Live.Enable = 1
 ItemScaling.Live.GenerationMode = 2
 ItemScaling.Live.ReservedSlots = 4096
@@ -307,15 +344,55 @@ ItemScaling.Live.MaxPendingVariants = 4096
 ItemScaling.Live.MaxPublishPerTick = 64
 ItemScaling.Live.LootWaitTimeoutMs = 10000
 
-# Synthetic Entry ID Allocation Range ("auto" dynamically queries max item_template ID)
+#
+#    ItemScaling.SyntheticEntry.Start
+#        Description: Starting item entry for dynamically allocated synthetic item templates.
+#                     "auto" (or "0") dynamically queries max item_template ID + AutoOffset.
+#                     Or specify a custom positive starting ID.
+#        Default:     "auto"
+#
+#    ItemScaling.SyntheticEntry.AutoOffset
+#        Description: Buffer space between highest database item entry and synthetic start.
+#        Default:     1000
+#        Range:       1 - 1000000
+#
+#    ItemScaling.SyntheticEntry.Maximum
+#        Description: Highest item entry ID the module may allocate.
+#                     Recovery preserves issued IDs even above a newly lowered allocation limit.
+#        Default:     2000000
+#        Range:       60000 - 10000000
+#
+
 ItemScaling.SyntheticEntry.Start = "auto"
 ItemScaling.SyntheticEntry.AutoOffset = 1000
 ItemScaling.SyntheticEntry.Maximum = 2000000
+
+#
+#    ItemScaling.BracketStep
+#        Description: Level interval between runtime scaling tiers (e.g. 2 means tiers every 2 levels).
+#                     Runtime targets round down to this bracket; MaxLevel is always included.
+#                     Default 1 keeps item and RequiredLevel targets aligned with target level.
+#        Default:     1
+#        Range:       1 - 80
+#
+
+ItemScaling.BracketStep = 1
+
+#
+#    ItemScaling.FormulaVersion
+#        Description: Version tag for the scaling curve calculation, preserved in database records.
+#                     Increment when changing PreserveNonZeroStats or formula input data.
+#                     NOTE: Schema-invariant option; changing requires a server restart.
+#        Default:     1
+#        Range:       1 - 255
+#
+
+ItemScaling.FormulaVersion = 1
 
 # Exclusions
 ItemScaling.ExcludedMapIds = ""
 ItemScaling.ExcludedItemIds = ""
 
 # Diagnostics and Announcements
-ItemScaling.Debug = 1
+ItemScaling.Debug = 0
 ItemScaling.Announce = 1

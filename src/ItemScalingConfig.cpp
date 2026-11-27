@@ -4,14 +4,114 @@
  */
 
 #include "ItemScalingConfig.h"
+#include "ItemScalingSafety.h"
 #include "ItemScalingVariance.h"
 #include "Log.h"
 #include "Maps/Map.h"
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cmath>
 #include <cstdlib>
+#include <limits>
 #include <random>
 #include <sstream>
+#include <string_view>
+#include <vector>
+
+namespace
+{
+    std::string_view TrimView(std::string_view sv)
+    {
+        while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
+            sv.remove_prefix(1);
+        while (!sv.empty() && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r' || sv.back() == '\n'))
+            sv.remove_suffix(1);
+        return sv;
+    }
+
+    std::string ToLower(std::string s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(),
+            [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return s;
+    }
+
+    bool ParseStrictUInt32(std::string_view sv, uint32& out)
+    {
+        sv = TrimView(sv);
+        if (sv.empty())
+            return false;
+
+        for (unsigned char c : sv)
+        {
+            if (!std::isdigit(c))
+                return false;
+        }
+
+        std::string buf(sv);
+        errno = 0;
+        char* end = nullptr;
+        unsigned long long val = std::strtoull(buf.c_str(), &end, 10);
+        if (errno != 0 || end != buf.c_str() + buf.size() || val > std::numeric_limits<uint32>::max())
+            return false;
+
+        out = static_cast<uint32>(val);
+        return true;
+    }
+
+    bool ParseStrictInt32(std::string_view sv, int32& out)
+    {
+        sv = TrimView(sv);
+        if (sv.empty())
+            return false;
+
+        std::string buf(sv);
+        errno = 0;
+        char* end = nullptr;
+        long long val = std::strtoll(buf.c_str(), &end, 10);
+        if (errno != 0 || end != buf.c_str() + buf.size() ||
+            val < std::numeric_limits<int32>::min() || val > std::numeric_limits<int32>::max())
+            return false;
+
+        out = static_cast<int32>(val);
+        return true;
+    }
+
+    uint8 ClampLevelOffset(int32 val)
+    {
+        return static_cast<uint8>(std::clamp<int32>(val, 0, 80));
+    }
+
+    uint8 ClampUInt8(int32 val, int32 minVal, int32 maxVal)
+    {
+        return static_cast<uint8>(std::clamp<int32>(val, minVal, maxVal));
+    }
+
+    uint32 ClampUInt32(int32 val, int32 minVal, int32 maxVal)
+    {
+        return static_cast<uint32>(std::clamp<int32>(val, minVal, maxVal));
+    }
+
+    std::vector<std::string_view> SplitWhitespace(std::string_view sv)
+    {
+        std::vector<std::string_view> tokens;
+        std::size_t pos = 0;
+        while (pos < sv.size())
+        {
+            while (pos < sv.size() && (sv[pos] == ' ' || sv[pos] == '\t' || sv[pos] == '\r' || sv[pos] == '\n'))
+                ++pos;
+            if (pos >= sv.size())
+                break;
+            std::size_t end = pos;
+            while (end < sv.size() && sv[end] != ' ' && sv[end] != '\t' && sv[end] != '\r' && sv[end] != '\n')
+                ++end;
+            tokens.push_back(sv.substr(pos, end - pos));
+            pos = end;
+        }
+        return tokens;
+    }
+}
 
 ItemScalingConfig* ItemScalingConfig::instance()
 {
@@ -47,8 +147,10 @@ int8 ItemScalingConfig::RollVarianceDelta(VarianceWeights const& weights, float 
 
     if (randomRoll < 0.0f)
     {
+        float total = weights.TotalWeight();
+        float maxRoll = (total > 100.0f) ? total : 100.0f;
         static thread_local std::mt19937 gen(std::random_device{}());
-        std::uniform_real_distribution<float> dist(0.0f, 100.0f);
+        std::uniform_real_distribution<float> dist(0.0f, maxRoll);
         randomRoll = dist(gen);
     }
 
@@ -57,22 +159,44 @@ int8 ItemScalingConfig::RollVarianceDelta(VarianceWeights const& weights, float 
 
 void ItemScalingConfig::ParseItemScalingDynamicOverrides(std::string const& configStr)
 {
-    DynamicOverrides.clear();
     if (configStr.empty())
         return;
 
     std::stringstream ss(configStr);
-    std::string token;
-    while (std::getline(ss, token, ','))
+    std::string entry;
+    while (std::getline(ss, entry, ','))
     {
-        std::stringstream ts(token);
+        std::vector<std::string_view> tokens = SplitWhitespace(entry);
+        if (tokens.empty())
+            continue;
+
         uint32 mapId = 0;
+        if (!ParseStrictUInt32(tokens[0], mapId))
+            continue;
+
         int32 ceiling = -1;
         int32 floor = -1;
-        if (ts >> mapId >> ceiling >> floor)
+
+        if (tokens.size() >= 5)
         {
-            DynamicOverrides[mapId] = {ceiling, floor};
+            ParseStrictInt32(tokens[3], ceiling);
+            ParseStrictInt32(tokens[4], floor);
         }
+        else if (tokens.size() >= 3)
+        {
+            ParseStrictInt32(tokens[1], ceiling);
+            ParseStrictInt32(tokens[2], floor);
+        }
+        else if (tokens.size() == 2)
+        {
+            ParseStrictInt32(tokens[1], ceiling);
+        }
+
+        auto& overrideEntry = DynamicOverrides[mapId];
+        if (ceiling != -1)
+            overrideEntry.ceiling = std::clamp<int32>(ceiling, 0, 80);
+        if (floor != -1)
+            overrideEntry.floor = std::clamp<int32>(floor, 0, 80);
     }
 }
 
@@ -82,32 +206,52 @@ void ItemScalingConfig::ParseAutoBalanceDynamicOverrides(std::string const& conf
         return;
 
     std::stringstream ss(configStr);
-    std::string token;
-    while (std::getline(ss, token, ','))
+    std::string entry;
+    while (std::getline(ss, entry, ','))
     {
-        std::stringstream ts(token);
+        std::vector<std::string_view> tokens = SplitWhitespace(entry);
+        if (tokens.empty())
+            continue;
+
         uint32 mapId = 0;
-        int32 skipHigher = 0;
-        int32 skipLower = 0;
+        if (!ParseStrictUInt32(tokens[0], mapId))
+            continue;
+
         int32 ceiling = -1;
         int32 floor = -1;
-        if (ts >> mapId >> skipHigher >> skipLower >> ceiling >> floor)
+
+        if (tokens.size() >= 5)
         {
-            DynamicOverrides[mapId] = {ceiling, floor};
+            ParseStrictInt32(tokens[3], ceiling);
+            ParseStrictInt32(tokens[4], floor);
         }
-        else
+        else if (tokens.size() == 4)
         {
-            std::stringstream ts2(token);
-            if (ts2 >> mapId >> ceiling >> floor)
-            {
-                DynamicOverrides[mapId] = {ceiling, floor};
-            }
+            ParseStrictInt32(tokens[3], ceiling);
         }
+        else if (tokens.size() == 3)
+        {
+            ParseStrictInt32(tokens[1], ceiling);
+            ParseStrictInt32(tokens[2], floor);
+        }
+
+        auto& overrideEntry = DynamicOverrides[mapId];
+        if (ceiling != -1)
+            overrideEntry.ceiling = std::clamp<int32>(ceiling, 0, 80);
+        if (floor != -1)
+            overrideEntry.floor = std::clamp<int32>(floor, 0, 80);
     }
 }
 
-void ItemScalingConfig::Load(bool reload)
+void ItemScalingConfig::Load()
 {
+    ++Revision;
+
+    int32 randomMode = sConfig.GetIntDefault("ItemScaling.RandomSuffix.Mode", 1);
+    RandomSuffixMode = (randomMode == 1) ? RandomSuffixScalingMode::Bake : RandomSuffixScalingMode::Skip;
+    PreserveNonZeroStats = sConfig.GetBoolDefault("ItemScaling.PreserveNonZeroStats", true);
+    ScaleEquipSpells = sConfig.GetBoolDefault("ItemScaling.ScaleEquipSpells", true);
+
     Enable = sConfig.GetBoolDefault("ItemScaling.Enable", true);
     ScaleDungeons = sConfig.GetBoolDefault("ItemScaling.ScaleDungeons", true);
     ScaleRaids = sConfig.GetBoolDefault("ItemScaling.ScaleRaids", true);
@@ -124,12 +268,14 @@ void ItemScalingConfig::Load(bool reload)
 
     ScaleChests = sConfig.GetBoolDefault("ItemScaling.ScaleChests", true);
 
-    std::string methodStr = sConfig.GetStringDefault("ItemScaling.LevelScaling.Method", "dynamic");
-    std::transform(methodStr.begin(), methodStr.end(), methodStr.begin(), ::tolower);
+    std::string methodStr = ToLower(sConfig.GetStringDefault("ItemScaling.LevelScaling.Method", "dynamic"));
     Method = (methodStr == "fixed") ? SCALING_METHOD_FIXED : SCALING_METHOD_DYNAMIC;
 
-    MinLevel = static_cast<uint8>(std::clamp(sConfig.GetIntDefault("ItemScaling.MinLevel", 1), 1, 80));
-    MaxLevel = static_cast<uint8>(std::clamp(sConfig.GetIntDefault("ItemScaling.MaxLevel", 60), 1, 80));
+    int32 rawMinLevel = std::clamp<int32>(sConfig.GetIntDefault("ItemScaling.MinLevel", 1), 1, 80);
+    int32 rawMaxLevel = std::clamp<int32>(sConfig.GetIntDefault("ItemScaling.MaxLevel", 60), 1, 80);
+    auto const levels = ItemScalingSafety::LevelRange(static_cast<uint32>(rawMinLevel), static_cast<uint32>(rawMaxLevel));
+    MinLevel = levels.first;
+    MaxLevel = levels.second;
 
     RealPlayersOnly = sConfig.GetBoolDefault("ItemScaling.RealPlayersOnly", true);
     IncludeGameMasters = sConfig.GetBoolDefault("ItemScaling.IncludeGameMasters", true);
@@ -146,14 +292,7 @@ void ItemScalingConfig::Load(bool reload)
     ScaleLegendary = sConfig.GetBoolDefault("ItemScaling.ScaleLegendary", sConfig.GetBoolDefault("ItemScaling.Quality.Legendary", true));
     ScaleArtifact = sConfig.GetBoolDefault("ItemScaling.ScaleArtifact", sConfig.GetBoolDefault("ItemScaling.Quality.Artifact", true));
 
-    uint8 randomMode = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.RandomSuffix.Mode", 1));
-    RandomSuffixMode = (randomMode == 1) ? RandomSuffixScalingMode::Bake : RandomSuffixScalingMode::Skip;
-
-    PreserveNonZeroStats = sConfig.GetBoolDefault("ItemScaling.PreserveNonZeroStats", true);
-    ScaleEquipSpells = sConfig.GetBoolDefault("ItemScaling.ScaleEquipSpells", true);
-
-    std::string reqPolicyStr = sConfig.GetStringDefault("ItemScaling.RequiredLevel.Policy", "target");
-    std::transform(reqPolicyStr.begin(), reqPolicyStr.end(), reqPolicyStr.begin(), ::tolower);
+    std::string reqPolicyStr = ToLower(sConfig.GetStringDefault("ItemScaling.RequiredLevel.Policy", "target"));
     if (reqPolicyStr == "player")
         ReqLevelPolicy = REQ_POLICY_PLAYER;
     else if (reqPolicyStr == "target-capped-player")
@@ -163,27 +302,27 @@ void ItemScalingConfig::Load(bool reload)
 
     PreserveNativeLoot = sConfig.GetBoolDefault("ItemScaling.PreserveNativeLoot", true);
 
-    DynamicFloorDungeons = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Dungeons", 3));
-    DynamicCeilingDungeons = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Dungeons", 0));
-    DynamicFloorHeroicDungeons = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicDungeons", 3));
-    DynamicCeilingHeroicDungeons = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicDungeons", 0));
+    DynamicFloorDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Dungeons", 3));
+    DynamicCeilingDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Dungeons", 0));
+    DynamicFloorHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicDungeons", 3));
+    DynamicCeilingHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicDungeons", 0));
 
-    DynamicFloorRaids = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raids", 3));
-    DynamicCeilingRaids = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raids", 0));
-    DynamicFloorRaid10M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid10M", 3));
-    DynamicCeilingRaid10M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid10M", 0));
-    DynamicFloorRaid15M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid15M", 3));
-    DynamicCeilingRaid15M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid15M", 0));
-    DynamicFloorRaid20M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid20M", 3));
-    DynamicCeilingRaid20M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid20M", 0));
-    DynamicFloorRaid25M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid25M", 3));
-    DynamicCeilingRaid25M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid25M", 0));
-    DynamicFloorRaid40M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid40M", 3));
-    DynamicCeilingRaid40M = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid40M", 0));
+    DynamicFloorRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raids", 3));
+    DynamicCeilingRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raids", 0));
+    DynamicFloorRaid10M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid10M", DynamicFloorRaids));
+    DynamicCeilingRaid10M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid10M", DynamicCeilingRaids));
+    DynamicFloorRaid15M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid15M", DynamicFloorRaids));
+    DynamicCeilingRaid15M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid15M", DynamicCeilingRaids));
+    DynamicFloorRaid20M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid20M", DynamicFloorRaids));
+    DynamicCeilingRaid20M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid20M", DynamicCeilingRaids));
+    DynamicFloorRaid25M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid25M", DynamicFloorRaids));
+    DynamicCeilingRaid25M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid25M", DynamicCeilingRaids));
+    DynamicFloorRaid40M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid40M", DynamicFloorRaids));
+    DynamicCeilingRaid40M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid40M", DynamicCeilingRaids));
 
     FloorVarianceEnable = sConfig.GetBoolDefault("ItemScaling.Dynamic.Floor.Variance.Enable", true);
     CeilingVarianceEnable = sConfig.GetBoolDefault("ItemScaling.Dynamic.Ceiling.Variance.Enable", false);
-    VarianceScope = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Dynamic.Variance.Scope", 0));
+    VarianceScope = ClampUInt8(sConfig.GetIntDefault("ItemScaling.Dynamic.Variance.Scope", 0), 0, 1);
 
     FloorVarianceDungeons = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Dungeons", "-1:20.0, -2:10.0, -3:5.0"));
     CeilingVarianceDungeons = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Dungeons", ""));
@@ -203,36 +342,48 @@ void ItemScalingConfig::Load(bool reload)
     FloorVarianceRaid40M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid40M", ""));
     CeilingVarianceRaid40M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid40M", ""));
 
-    ParseItemScalingDynamicOverrides(sConfig.GetStringDefault("ItemScaling.Dynamic.PerInstance", ""));
+    DynamicOverrides.clear();
 
     UseAutoBalanceSettings = sConfig.GetBoolDefault("ItemScaling.UseAutoBalanceSettings", false);
     if (UseAutoBalanceSettings)
     {
-        std::string abMethod = sConfig.GetStringDefault("AutoBalance.LevelScaling.Method", "");
-        if (!abMethod.empty())
-        {
-            std::transform(abMethod.begin(), abMethod.end(), abMethod.begin(), ::tolower);
-            Method = (abMethod == "fixed") ? SCALING_METHOD_FIXED : SCALING_METHOD_DYNAMIC;
-        }
-        DynamicFloorDungeons = static_cast<uint8>(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", DynamicFloorDungeons));
-        DynamicCeilingDungeons = static_cast<uint8>(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", DynamicCeilingDungeons));
-        DynamicFloorRaids = static_cast<uint8>(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Raids", DynamicFloorRaids));
-        DynamicCeilingRaids = static_cast<uint8>(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", DynamicCeilingRaids));
-        
+        std::string abMethod = ToLower(sConfig.GetStringDefault("AutoBalance.LevelScaling.Method", ""));
+        if (abMethod == "fixed")
+            Method = SCALING_METHOD_FIXED;
+        else if (abMethod == "dynamic")
+            Method = SCALING_METHOD_DYNAMIC;
+
+        DynamicFloorDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", DynamicFloorDungeons));
+        DynamicCeilingDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", DynamicCeilingDungeons));
+        DynamicFloorRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Raids", DynamicFloorRaids));
+        DynamicCeilingRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", DynamicCeilingRaids));
+
+        DynamicFloorRaid10M = DynamicFloorRaids;
+        DynamicCeilingRaid10M = DynamicCeilingRaids;
+        DynamicFloorRaid15M = DynamicFloorRaids;
+        DynamicCeilingRaid15M = DynamicCeilingRaids;
+        DynamicFloorRaid20M = DynamicFloorRaids;
+        DynamicCeilingRaid20M = DynamicCeilingRaids;
+        DynamicFloorRaid25M = DynamicFloorRaids;
+        DynamicCeilingRaid25M = DynamicCeilingRaids;
+        DynamicFloorRaid40M = DynamicFloorRaids;
+        DynamicCeilingRaid40M = DynamicCeilingRaids;
+
         std::string abPerInstance = sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.PerInstance", "");
         if (abPerInstance.empty())
-        {
             abPerInstance = sConfig.GetStringDefault("AutoBalance.DynamicLevel.PerInstance", "");
-        }
         if (!abPerInstance.empty())
-        {
             ParseAutoBalanceDynamicOverrides(abPerInstance);
-        }
     }
 
-    std::string syntheticStartStr = sConfig.GetStringDefault("ItemScaling.SyntheticEntry.Start",
+    std::string perInstanceConfig = sConfig.GetStringDefault("ItemScaling.Dynamic.PerInstance", "");
+    if (!perInstanceConfig.empty())
+        ParseItemScalingDynamicOverrides(perInstanceConfig);
+
+    std::string syntheticStartRaw = sConfig.GetStringDefault("ItemScaling.SyntheticEntry.Start",
         sConfig.GetStringDefault("ItemScaling.SyntheticEntryStart", "auto").c_str());
-    if (syntheticStartStr == "auto" || syntheticStartStr == "0")
+    std::string syntheticStartLower = ToLower(std::string(TrimView(syntheticStartRaw)));
+    if (syntheticStartLower == "auto" || syntheticStartLower == "0")
     {
         AutoSyntheticEntry = true;
         SyntheticEntryStart = 0;
@@ -240,34 +391,56 @@ void ItemScalingConfig::Load(bool reload)
     else
     {
         AutoSyntheticEntry = false;
-        char* end = nullptr;
-        unsigned long val = strtoul(syntheticStartStr.c_str(), &end, 10);
-        SyntheticEntryStart = (val > 0) ? static_cast<uint32>(val) : 100000;
+        uint32 parsedStart = 0;
+        if (ParseStrictUInt32(syntheticStartLower, parsedStart) && parsedStart > 0)
+        {
+            SyntheticEntryStart = parsedStart;
+        }
+        else
+        {
+            sLog.outError("[ItemScaling] Invalid ItemScaling.SyntheticEntry.Start '%s'; falling back to 100000.",
+                syntheticStartRaw.c_str());
+            SyntheticEntryStart = 100000;
+        }
     }
 
-    SyntheticEntryAutoOffset = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.SyntheticEntry.AutoOffset",
-        sConfig.GetIntDefault("ItemScaling.SyntheticEntryAutoOffset", 1000)));
-    SyntheticEntryMaximum = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.SyntheticEntry.Maximum",
-        sConfig.GetIntDefault("ItemScaling.SyntheticEntryMaximum", 2000000)));
-    BracketStep = static_cast<uint8>(std::clamp(sConfig.GetIntDefault("ItemScaling.BracketStep", 1), 1, 80));
-    FormulaVersion = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.FormulaVersion", 1));
+    SyntheticEntryAutoOffset = ClampUInt32(
+        sConfig.GetIntDefault("ItemScaling.SyntheticEntry.AutoOffset",
+            sConfig.GetIntDefault("ItemScaling.SyntheticEntryAutoOffset", 1000)),
+        1, 1000000);
+    SyntheticEntryMaximum = ClampUInt32(
+        sConfig.GetIntDefault("ItemScaling.SyntheticEntry.Maximum",
+            sConfig.GetIntDefault("ItemScaling.SyntheticEntryMaximum", 2000000)),
+        60000, 10000000);
+
+    if (!AutoSyntheticEntry && SyntheticEntryStart > SyntheticEntryMaximum)
+    {
+        sLog.outError("[ItemScaling] ItemScaling.SyntheticEntry.Start (%u) exceeds ItemScaling.SyntheticEntry.Maximum (%u).",
+            SyntheticEntryStart, SyntheticEntryMaximum);
+    }
+
+    FormulaVersion = ClampUInt8(sConfig.GetIntDefault("ItemScaling.FormulaVersion", 1), 1, 255);
 
     LiveEnable = sConfig.GetBoolDefault("ItemScaling.Live.Enable", true);
-    LiveGenerationMode = static_cast<uint8>(sConfig.GetIntDefault("ItemScaling.Live.GenerationMode", 2));
-    LiveReservedSlots = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.Live.ReservedSlots", 4096));
-    LiveMaxPendingVariants = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.Live.MaxPendingVariants", 4096));
-    LiveMaxPublishPerTick = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.Live.MaxPublishPerTick", 64));
-    LiveLootWaitTimeoutMs = static_cast<uint32>(sConfig.GetIntDefault("ItemScaling.Live.LootWaitTimeoutMs", 10000));
+    LiveGenerationMode = ClampUInt8(sConfig.GetIntDefault("ItemScaling.Live.GenerationMode", 2), 1, 2);
+    LiveReservedSlots = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.ReservedSlots", 4096), 0, 250000);
+    LiveMaxPendingVariants = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPendingVariants", 4096), 1, 250000);
+    LiveMaxPublishPerTick = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPublishPerTick", 64), 0, 256);
+    LiveLootWaitTimeoutMs = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.LootWaitTimeoutMs", 10000), 1000, 60000);
+
+    BracketStep = ClampUInt8(sConfig.GetIntDefault("ItemScaling.BracketStep", 1), 1, 80);
 
     ExcludedMapIds.clear();
     std::string excludedMaps = sConfig.GetStringDefault("ItemScaling.ExcludedMapIds", "");
     if (!excludedMaps.empty())
     {
         std::replace(excludedMaps.begin(), excludedMaps.end(), ',', ' ');
-        std::stringstream ss(excludedMaps);
-        uint32 id;
-        while (ss >> id)
-            ExcludedMapIds.insert(id);
+        for (std::string_view tok : SplitWhitespace(excludedMaps))
+        {
+            uint32 id = 0;
+            if (ParseStrictUInt32(tok, id))
+                ExcludedMapIds.insert(id);
+        }
     }
 
     ExcludedItemIds.clear();
@@ -275,19 +448,16 @@ void ItemScalingConfig::Load(bool reload)
     if (!excludedItems.empty())
     {
         std::replace(excludedItems.begin(), excludedItems.end(), ',', ' ');
-        std::stringstream ss(excludedItems);
-        uint32 id;
-        while (ss >> id)
-            ExcludedItemIds.insert(id);
+        for (std::string_view tok : SplitWhitespace(excludedItems))
+        {
+            uint32 id = 0;
+            if (ParseStrictUInt32(tok, id))
+                ExcludedItemIds.insert(id);
+        }
     }
 
     Debug = sConfig.GetBoolDefault("ItemScaling.Debug", false);
     Announce = sConfig.GetBoolDefault("ItemScaling.Announce", true);
-
-    if (reload)
-    {
-        sLog.outString("[ItemScaling] Configuration reloaded.");
-    }
 }
 
 bool ItemScalingConfig::IsQualityEnabled(uint32 quality) const

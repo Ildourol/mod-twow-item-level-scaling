@@ -22,6 +22,8 @@
 #include "ScriptObjects.h"
 #include "WorldSession.h"
 #include <algorithm>
+#include <mutex>
+#include <unordered_set>
 
 static bool IsBotPlayer(Player const* player)
 {
@@ -617,6 +619,51 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
 
 namespace
 {
+    struct CreatureDeathKey
+    {
+        uint32 mapId{0};
+        uint32 instanceId{0};
+        uint64 rawGuid{0};
+        Loot const* lootPtr{nullptr};
+
+        bool operator==(CreatureDeathKey const& other) const
+        {
+            return mapId == other.mapId &&
+                   instanceId == other.instanceId &&
+                   rawGuid == other.rawGuid &&
+                   lootPtr == other.lootPtr;
+        }
+    };
+
+    struct CreatureDeathKeyHash
+    {
+        std::size_t operator()(CreatureDeathKey const& k) const noexcept
+        {
+            std::size_t h = std::hash<uint32>{}(k.mapId);
+            auto combine = [&h](std::size_t val)
+            {
+                h ^= val + 0x9e3779b9 + (h << 6) + (h >> 2);
+            };
+            combine(std::hash<uint32>{}(k.instanceId));
+            combine(std::hash<uint64>{}(k.rawGuid));
+            combine(std::hash<Loot const*>{}(k.lootPtr));
+            return h;
+        }
+    };
+
+    std::mutex sPreparedCreatureDeathsMutex;
+    std::unordered_set<CreatureDeathKey, CreatureDeathKeyHash> sPreparedCreatureDeaths;
+
+    CreatureDeathKey MakeCreatureDeathKey(Map const* map, Creature const* creature)
+    {
+        return CreatureDeathKey{
+            map->GetId(),
+            map->GetInstanceId(),
+            creature->GetObjectGuid().GetRawValue(),
+            &creature->loot
+        };
+    }
+
     class ItemScalingUnitScript : public UnitScript
     {
     public:
@@ -630,13 +677,27 @@ namespace
             }
 
             Creature* creature = static_cast<Creature*>(unit);
-            if (!creature->IsInWorld() || creature->loot.empty())
+            if (!creature->IsInWorld())
             {
                 return;
             }
 
             Map* map = creature->GetMap();
             if (!map || !map->IsDungeon() || map->IsBattleGround())
+            {
+                return;
+            }
+
+            // Erase any entry recorded during OnCreatureKill for this death so
+            // subsequent respawns of the same creature are never skipped.
+            bool alreadyPrepared = false;
+            {
+                CreatureDeathKey key = MakeCreatureDeathKey(map, creature);
+                std::lock_guard<std::mutex> lock(sPreparedCreatureDeathsMutex);
+                alreadyPrepared = (sPreparedCreatureDeaths.erase(key) > 0);
+            }
+
+            if (alreadyPrepared || creature->loot.empty())
             {
                 return;
             }
@@ -722,6 +783,20 @@ namespace
             if (!map || !map->IsDungeon() || map->IsBattleGround())
             {
                 return;
+            }
+
+            // RewardGroupAtKill fires OnCreatureKill once per group member while
+            // the creature is still ALIVE (before SetDeathState(JUST_DIED) and
+            // OnUnitDeath in Unit::DealDamage). Deduplicate across those
+            // callbacks; OnUnitDeath clears the key at the end of the death.
+            if (killed->GetDeathState() == ALIVE)
+            {
+                CreatureDeathKey key = MakeCreatureDeathKey(map, killed);
+                std::lock_guard<std::mutex> lock(sPreparedCreatureDeathsMutex);
+                if (!sPreparedCreatureDeaths.insert(key).second)
+                {
+                    return;
+                }
             }
 
             ItemScalingLootScript::PrepareLoot(&killed->loot, killer, killed);

@@ -20,7 +20,7 @@ class ItemScalingConfig
 public:
     static ItemScalingConfig* instance();
 
-    void Load(bool reload = false);
+    void Load();
 
     bool Enable{true};
     bool ScaleDungeons{true};

@@ -58,7 +58,6 @@ struct ItemScalingLive::Impl
 
     mutable std::mutex mutex;
     bool enabled{false};
-    uint64 now{0};
     std::unordered_map<uint32, std::vector<CatalogueSource>> catalogue;
     std::unordered_map<uint32, std::vector<int32>> enchantments;
     std::map<std::pair<uint32, uint32>, Visit> visits;
@@ -81,35 +80,20 @@ bool ItemScalingLive::RecoverStagedTemplates()
     return true;
 }
 
-bool ItemScalingLive::ReserveSlots()
-{
-    if (sItemScalingConfig->LiveReservedSlots > 0)
-    {
-        auto& prototypeMap = const_cast<ItemPrototypeMap&>(sObjectMgr.GetItemPrototypeMap());
-        prototypeMap.reserve(prototypeMap.size() + sItemScalingConfig->LiveReservedSlots);
-    }
-    return true;
-}
-
 void ItemScalingLive::IncludeOwnedEntries(std::unordered_set<uint32>& /*entries*/) const
 {
 }
 
 void ItemScalingLive::Initialize()
 {
-    ReserveSlots();
-    _impl->enabled = sItemScalingConfig->LiveEnable && sItemScalingRegistry->IsInitialized() &&
+    _impl->enabled = sItemScalingConfig->LiveEnable && sItemScalingRegistry->IsInitialized();
+    if (_impl->enabled && sItemScalingConfig->LiveGenerationMode == 1)
         _impl->LoadCatalogue();
 }
 
 uint32 ItemScalingLive::Find(VariantKey const& key) const
 {
     return sItemScalingRegistry->FindExistingVariantByKey(key);
-}
-
-uint32 ItemScalingLive::FindOrRequest(ItemPrototype const& base, VariantKey const& key, uint8 playerLevel)
-{
-    return sItemScalingRegistry->GenerateAndPersistLiveVariant(&base, key, playerLevel);
 }
 
 bool ItemScalingLive::IsReserved(uint32 /*entry*/) const
@@ -267,13 +251,12 @@ bool ItemScalingLive::Impl::LoadCatalogue()
             {
                 continue;
             }
-            seen.insert(id);
             for (auto const& [itemId, refId] : it->second)
             {
                 if (refId < 0)
                 {
-                    uint32 nested = static_cast<uint32>(-refId);
-                    if (!seen.count(nested))
+                    uint32 nested = static_cast<uint32>(-static_cast<int64>(refId));
+                    if (seen.insert(nested).second)
                     {
                         stack.emplace_back(&references, nested);
                     }
@@ -414,6 +397,7 @@ void ItemScalingLive::Impl::Prewarm(uint32 budget, std::map<std::pair<uint32, ui
                     continue;
                 }
 
+                --budget;
                 uint32 entry = source.items[visit.itemIndex];
                 ItemPrototype const* proto = sObjectMgr.GetItemPrototype(entry);
                 if (!proto || !ItemScalingFormula::IsScalableEquipment(proto))
@@ -465,34 +449,30 @@ void ItemScalingLive::Impl::Prewarm(uint32 budget, std::map<std::pair<uint32, ui
                     ++visit.itemIndex;
                     visit.rollIndex = 0;
                 }
-                --budget;
             }
         }
         ++it;
     }
 }
 
-void ItemScalingLive::Update(uint32 diff)
+void ItemScalingLive::Update(uint32 /*diff*/)
 {
-    {
-        std::lock_guard<std::mutex> lock(_impl->mutex);
-        _impl->now += diff;
-    }
-
-    if (sItemScalingConfig->LiveGenerationMode == 1)
+    if (_impl->enabled && sItemScalingConfig->LiveGenerationMode == 1 &&
+        sItemScalingConfig->LiveMaxPublishPerTick > 0)
     {
         std::map<std::pair<uint32, uint32>, Impl::Visit> visits;
         {
             std::lock_guard<std::mutex> lock(_impl->mutex);
+            if (_impl->visits.empty())
+                return;
+
             visits.swap(_impl->visits);
         }
         _impl->Prewarm(sItemScalingConfig->LiveMaxPublishPerTick, visits);
         {
             std::lock_guard<std::mutex> lock(_impl->mutex);
-            for (auto const& [k, visit] : visits)
-            {
-                _impl->visits.insert_or_assign(k, visit);
-            }
+            // Keep any newer visit added while prewarm was processing this batch.
+            _impl->visits.merge(visits);
         }
     }
 }
@@ -502,13 +482,12 @@ ItemScalingLive::Diagnostics ItemScalingLive::GetDiagnostics() const
     std::lock_guard<std::mutex> lock(_impl->mutex);
     Diagnostics result;
     result.enabled = _impl->enabled;
-    size_t count = sItemScalingRegistry->GetSyntheticEntryCount();
-    result.available = (sItemScalingConfig->SyntheticEntryMaximum > count)
-        ? (sItemScalingConfig->SyntheticEntryMaximum - count) : 0;
+    result.queued = sItemScalingRegistry->GetQueuedVariantCount();
+    result.pending = sItemScalingRegistry->GetStagedVariantCount();
+    result.available = sItemScalingConfig->LiveMaxPendingVariants > result.pending
+        ? sItemScalingConfig->LiveMaxPendingVariants - result.pending : 0;
     result.ready = sItemScalingRegistry->GetIndexedVariantCount();
-    result.durable = count;
-    result.pending = 0;
-    result.failures = 0;
+    result.durable = sItemScalingRegistry->GetDurableVariantCount();
     return result;
 }
 

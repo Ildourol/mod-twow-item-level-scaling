@@ -14,9 +14,9 @@
 #include "Spells/SpellAuraDefines.h"
 #include "Log.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
-#include <set>
 
 namespace ItemScalingFormula
 {
@@ -301,12 +301,19 @@ namespace ItemScalingFormula
             return false;
         }
 
-        std::set<uint32> types;
+        std::array<uint32, MAX_ITEM_PROTO_STATS + 1> types{};
+        auto typesEnd = types.begin();
+        auto addType = [&](uint32 type)
+        {
+            // One extra entry records overflow without allocating memory.
+            if (typesEnd != types.end() && std::find(types.begin(), typesEnd, type) == typesEnd)
+                *typesEnd++ = type;
+        };
         for (uint32 i = 0; i < MAX_ITEM_PROTO_STATS; ++i)
         {
             if (base.ItemStat[i].ItemStatValue != 0)
             {
-                types.insert(base.ItemStat[i].ItemStatType);
+                addType(base.ItemStat[i].ItemStatType);
             }
         }
 
@@ -381,13 +388,13 @@ namespace ItemScalingFormula
                                 default:
                                     return false; // Unsupported stat type
                             }
-                            types.insert(itemMod);
+                            addType(itemMod);
                             supportedAuraFound = true;
                             hasBonus = true;
                         }
                         else if (aura == SPELL_AURA_MOD_INCREASE_HEALTH)
                         {
-                            types.insert(ITEM_MOD_HEALTH);
+                            addType(ITEM_MOD_HEALTH);
                             supportedAuraFound = true;
                             hasBonus = true;
                         }
@@ -395,7 +402,7 @@ namespace ItemScalingFormula
                         {
                             if (misc == 0) // POWER_MANA only
                             {
-                                types.insert(ITEM_MOD_MANA);
+                                addType(ITEM_MOD_MANA);
                                 supportedAuraFound = true;
                                 hasBonus = true;
                             }
@@ -442,7 +449,7 @@ namespace ItemScalingFormula
                     {
                         return false;
                     }
-                    types.insert(ench->spellid[i]);
+                    addType(ench->spellid[i]);
                     hasBonus = true;
                 }
                 else if (type == 4) // ITEM_ENCHANTMENT_TYPE_RESISTANCE
@@ -464,7 +471,7 @@ namespace ItemScalingFormula
             }
         }
 
-        return hasBonus && types.size() <= MAX_ITEM_PROTO_STATS &&
+        return hasBonus && typesEnd != types.end() &&
                (existingSpells + neededSpells <= MAX_ITEM_PROTO_SPELLS);
     }
 

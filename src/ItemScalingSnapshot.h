@@ -144,7 +144,7 @@ namespace ItemScalingSnapshot
         field("other_team_entry", item.OtherTeamEntry);
         field("script_name", "''");
 
-        return "REPLACE INTO " + table + " (" + columns.str() + ") VALUES (" + values.str() + ")";
+        return "INSERT INTO " + table + " (" + columns.str() + ") VALUES (" + values.str() + ")";
     }
 }
 

@@ -17,6 +17,7 @@
 #include "ObjectMgr.h"
 #include "World.h"
 #include <cstddef>
+#include <functional>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -324,15 +325,17 @@ bool ItemScalingRegistry::ValidateSchema()
         }
         else
         {
-            sLog.outString("[ItemScaling] Warning: item_template remains '%s' (InnoDB recommended). Proceeding in compatible mode.",
+            sLog.outError("[ItemScaling] item_template remains '%s'; variant persistence requires InnoDB.",
                 itemTemplateEngine.c_str());
+            return false;
         }
     }
 
     if (variantEngine != "InnoDB")
     {
         sLog.outString("[ItemScaling] Converting scaled_item_variant to InnoDB...");
-        WorldDatabase.DirectExecute("ALTER TABLE scaled_item_variant ENGINE=InnoDB");
+        if (!WorldDatabase.DirectExecute("ALTER TABLE scaled_item_variant ENGINE=InnoDB"))
+            return false;
     }
 
     return true;
@@ -358,7 +361,7 @@ bool ItemScalingRegistry::ResolveSyntheticEntryRange()
 
     if (_nextSyntheticEntry > sItemScalingConfig->SyntheticEntryMaximum)
     {
-        sLog.outDetail("[ItemScaling] Synthetic ID limit reached; pending requests will be retained.");
+        sLog.outDetail("[ItemScaling] Synthetic ID limit reached; new variants cannot be staged.");
     }
 
     sLog.outString("[ItemScaling] Synthetic IDs: highest item %u, highest variant %u, next allocation %u, max %u.",
@@ -404,6 +407,11 @@ void ItemScalingRegistry::OnLoadCustomDatabaseTable()
             sLog.outDetail("[ItemScaling] PreserveNonZeroStats conflicts with committed FormulaVersion family.");
         }
     }
+    else
+    {
+        _familyCompatible = false;
+        sLog.outError("[ItemScaling] Could not verify the active formula family; new variants are disabled.");
+    }
 
     _dbSynchronized = true;
 }
@@ -425,7 +433,7 @@ void ItemScalingRegistry::Initialize()
 
     std::string query = "SELECT variant_entry," + KeyColumns + "," + IdentityColumns + ",preserve_nonzero_stats FROM scaled_item_variant";
     QueryResult* result = WorldDatabase.Query(query.c_str());
-    if (result && totalExpected != result->GetRowCount())
+    if ((!result && totalExpected != 0) || (result && totalExpected != result->GetRowCount()))
     {
         sLog.outError("[ItemScaling] Could not read complete committed registry; scaling disabled.");
         delete result;
@@ -516,30 +524,46 @@ void ItemScalingRegistry::Initialize()
     }
 }
 
-void ItemScalingRegistry::RegisterLiveVariant(VariantKey const& key, uint32 entry)
-{
-    std::lock_guard<std::mutex> lock(_registryMutex);
-    _keyToEntry[key] = entry;
-    _syntheticEntries.insert(entry);
-    _committedKeys.insert(key);
-}
-
 size_t ItemScalingRegistry::GetIndexedVariantCount() const
 {
-    std::lock_guard<std::mutex> lock(_registryMutex);
-    return _keyToEntry.size();
+    return IsInitialized() ? _keyToEntry.size() : 0;
 }
 
 size_t ItemScalingRegistry::GetSyntheticEntryCount() const
 {
     std::lock_guard<std::mutex> lock(_registryMutex);
-    return _syntheticEntries.size();
+    return _syntheticEntries.size() + _persistenceRequests.size();
+}
+
+size_t ItemScalingRegistry::GetStagedVariantCount() const
+{
+    std::lock_guard<std::mutex> lock(_registryMutex);
+    return _persistenceRequests.size();
+}
+
+size_t ItemScalingRegistry::GetQueuedVariantCount() const
+{
+    std::lock_guard<std::mutex> lock(_registryMutex);
+    size_t queued = 0;
+    for (auto const& pair : _persistenceRequests)
+    {
+        if (pair.second.state != PersistenceState::Committed)
+        {
+            ++queued;
+        }
+    }
+    return queued;
+}
+
+size_t ItemScalingRegistry::GetDurableVariantCount() const
+{
+    std::lock_guard<std::mutex> lock(_registryMutex);
+    return _syntheticEntries.size() + _committedStagedCount;
 }
 
 bool ItemScalingRegistry::IsSynthetic(uint32 entry) const
 {
-    std::lock_guard<std::mutex> lock(_registryMutex);
-    return _syntheticEntries.find(entry) != _syntheticEntries.end();
+    return IsInitialized() && _syntheticEntries.count(entry) != 0;
 }
 
 uint32 ItemScalingRegistry::FindExistingVariant(ItemPrototype const* baseProto, uint8 targetEffectiveLevel,
@@ -559,25 +583,52 @@ uint32 ItemScalingRegistry::FindExistingVariant(ItemPrototype const* baseProto, 
 
 uint32 ItemScalingRegistry::FindExistingVariantByKey(VariantKey const& key) const
 {
-    std::lock_guard<std::mutex> lock(_registryMutex);
+    if (!IsInitialized())
+        return 0;
+
     auto it = _keyToEntry.find(key);
     return it != _keyToEntry.end() ? it->second : 0;
 }
 
-uint32 ItemScalingRegistry::GenerateAndPersistLiveVariant(ItemPrototype const* baseProto, VariantKey const& key, uint8 highestRealPlayerLevel)
+uint32 ItemScalingRegistry::EnqueueColdPersistence(ItemPrototype const* baseProto, VariantKey const& key, uint8 highestRealPlayerLevel,
+    bool* outAlreadyCommitted)
 {
-    if (!baseProto || !sItemScalingConfig->LiveEnable)
+    if (outAlreadyCommitted)
+        *outAlreadyCommitted = false;
+
+    if (!baseProto || !_initialized.load(std::memory_order_acquire) ||
+        _shuttingDown.load(std::memory_order_acquire) ||
+        !_familyCompatible || !sItemScalingConfig->LiveEnable || !ValidKey(key) ||
+        key.baseEntry != baseProto->ItemId || key.formulaVersion != sItemScalingConfig->FormulaVersion ||
+        key.generatorRevision != ITEM_SCALING_GENERATOR_REVISION || !ItemScalingIdentity::CanCapture(*baseProto))
     {
         return 0;
     }
 
     std::lock_guard<std::mutex> lock(_registryMutex);
+    if (_shuttingDown.load(std::memory_order_acquire))
+        return 0;
 
-    // Re-check under lock in case another thread just added it
-    auto it = _keyToEntry.find(key);
-    if (it != _keyToEntry.end())
+    auto existing = _persistenceRequests.find(key);
+    if (existing != _persistenceRequests.end())
     {
-        return it->second;
+        if (outAlreadyCommitted)
+            *outAlreadyCommitted = (existing->second.state == PersistenceState::Committed);
+        return existing->second.entry;
+    }
+
+    if (_committedKeys.count(key) || _syntheticEntries.count(key.baseEntry))
+        return 0;
+
+    if (_persistenceRequests.size() >= sItemScalingConfig->LiveMaxPendingVariants)
+    {
+        ++_capWarnCount;
+        if (_capWarnCount == 1 || _capWarnCount % 100 == 0)
+        {
+            sLog.outString("[ItemScaling] Cold persistence queue cap (%u) reached; original loot retained.",
+                sItemScalingConfig->LiveMaxPendingVariants);
+        }
+        return 0;
     }
 
     if (_nextSyntheticEntry > sItemScalingConfig->SyntheticEntryMaximum)
@@ -587,57 +638,160 @@ uint32 ItemScalingRegistry::GenerateAndPersistLiveVariant(ItemPrototype const* b
         return 0;
     }
 
-    uint32 newEntry = static_cast<uint32>(_nextSyntheticEntry);
+    uint32 newEntry = static_cast<uint32>(_nextSyntheticEntry++);
+    PersistenceRequest request;
+    request.baseProto = *baseProto;
+    request.entry = newEntry;
+    request.highestRealPlayerLevel = highestRealPlayerLevel;
+    request.state = PersistenceState::Queued;
 
-    ItemPrototype scaledProto = ItemScalingFormula::CreateScaledTemplate(baseProto, newEntry, key.targetEffectiveLevel, key.targetItemLevel, key.formulaVersion, highestRealPlayerLevel, key.randomPropertyId);
-
-    if (!ItemScalingFormula::IsValidBakedTemplate(*baseProto, scaledProto, key.randomPropertyId))
-    {
-        sLog.outError("[ItemScaling] Scaled template generation produced invalid template for base %u (target entry %u).",
-            baseProto->ItemId, newEntry);
-        return 0;
-    }
-
-    ++_nextSyntheticEntry;
-
-    // Direct in-memory prototype registration into sObjectMgr
-    static std::mutex sPrototypeMapMutex;
-    {
-        std::lock_guard<std::mutex> lock(sPrototypeMapMutex);
-        auto& prototypeMap = const_cast<ItemPrototypeMap&>(sObjectMgr.GetItemPrototypeMap());
-        prototypeMap[newEntry] = scaledProto;
-    }
-
-    // Direct SQL persistence: write complete 130-column template into item_template
-    std::string itemSql = ItemScalingSnapshot::Insert(scaledProto, "item_template");
-    WorldDatabase.DirectExecute(itemSql.c_str());
-
-    // Direct SQL persistence: write variant identity into scaled_item_variant
-    ItemScalingIdentity id = ItemScalingIdentity::Capture(*baseProto);
-    WorldDatabase.DirectPExecute(
-        "INSERT INTO scaled_item_variant (variant_entry, base_entry, target_effective_level, target_item_level, "
-        "formula_version, generator_revision, required_level, random_property_id, base_class, base_subclass, "
-        "base_sound_override_subclass, base_material, base_displayid, base_inventory_type, base_sheath, preserve_nonzero_stats) "
-        "VALUES (%u, %u, %u, %u, %u, %u, %u, %d, %u, %u, %d, %d, %u, %u, %u, %u)",
-        newEntry, baseProto->ItemId, key.targetEffectiveLevel, key.targetItemLevel,
-        key.formulaVersion, key.generatorRevision, key.requiredLevel, key.randomPropertyId,
-        id.itemClass, id.subClass, -1, id.material, id.displayId,
-        id.inventoryType, id.sheath, uint32(sItemScalingConfig->PreserveNonZeroStats));
-
-    // Register in memory indexes
-    _keyToEntry[key] = newEntry;
-    _syntheticEntries.insert(newEntry);
-    _committedKeys.insert(key);
-
-    sLog.outString("[ItemScaling] Live generated & saved variant %u for '%s' (Base %u) -> Target Lv %u (Ilvl %u, ReqLv %u)",
-        newEntry, baseProto->Name1.c_str(), baseProto->ItemId, key.targetEffectiveLevel, key.targetItemLevel, key.requiredLevel);
+    _persistenceRequests.emplace(key, std::move(request));
+    _persistenceQueue.push_back(key);
 
     return newEntry;
 }
 
-uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto, uint8 targetEffectiveLevel,
-    uint16 targetItemLevel, uint8 formulaVersion, uint8 highestRealPlayerLevel, int32 randomPropertyId)
+void ItemScalingRegistry::DrainPersistenceQueue(uint32 maxCount, bool allowDuringShutdown)
 {
+    for (uint32 i = 0; maxCount == 0 || i < maxCount; ++i)
+    {
+        VariantKey key{};
+        ItemPrototype base{};
+        uint32 newEntry = 0;
+        uint8 highestRealPlayerLevel = 0;
+
+        {
+            std::lock_guard<std::mutex> lock(_registryMutex);
+            if (_persistenceQueue.empty() || (!allowDuringShutdown && _shuttingDown.load(std::memory_order_acquire)))
+                break;
+
+            key = _persistenceQueue.front();
+            _persistenceQueue.pop_front();
+
+            auto it = _persistenceRequests.find(key);
+            if (it == _persistenceRequests.end() || it->second.state != PersistenceState::Queued)
+                continue;
+
+            base = std::move(it->second.baseProto);
+            newEntry = it->second.entry;
+            highestRealPlayerLevel = it->second.highestRealPlayerLevel;
+            it->second.state = PersistenceState::InFlight;
+        }
+
+        auto markFailed = [&]()
+        {
+            std::lock_guard<std::mutex> lock(_registryMutex);
+            auto it = _persistenceRequests.find(key);
+            if (it != _persistenceRequests.end() && it->second.state == PersistenceState::InFlight)
+                _persistenceRequests.erase(it);
+        };
+
+        ItemPrototype scaledProto = ItemScalingFormula::CreateScaledTemplate(
+            &base, newEntry, key.targetEffectiveLevel, key.targetItemLevel,
+            key.formulaVersion, highestRealPlayerLevel, key.randomPropertyId);
+
+        if (!ItemScalingFormula::IsValidBakedTemplate(base, scaledProto, key.randomPropertyId))
+        {
+            sLog.outError("[ItemScaling] Scaled template generation produced invalid template for base %u (target entry %u).",
+                base.ItemId, newEntry);
+            markFailed();
+            continue;
+        }
+
+        std::string itemSql = ItemScalingSnapshot::Insert(scaledProto, "item_template");
+        ItemScalingIdentity id = ItemScalingIdentity::Capture(base);
+
+        // Use a constant non-zero serialId so cold persistence transactions execute sequentially on one DB worker.
+        if (!WorldDatabase.BeginTransaction(1))
+        {
+            markFailed();
+            continue;
+        }
+
+        if (!WorldDatabase.Execute(itemSql.c_str()) || !WorldDatabase.PExecute(
+            "INSERT INTO scaled_item_variant (variant_entry, base_entry, target_effective_level, target_item_level, "
+            "formula_version, generator_revision, required_level, random_property_id, base_class, base_subclass, "
+            "base_sound_override_subclass, base_material, base_displayid, base_inventory_type, base_sheath, preserve_nonzero_stats) "
+            "VALUES (%u, %u, %u, %u, %u, %u, %u, %d, %u, %u, %d, %d, %u, %u, %u, %u)",
+            newEntry, base.ItemId, key.targetEffectiveLevel, key.targetItemLevel,
+            key.formulaVersion, key.generatorRevision, key.requiredLevel, key.randomPropertyId,
+            id.itemClass, id.subClass, -1, id.material, id.displayId,
+            id.inventoryType, id.sheath, uint32(sItemScalingConfig->PreserveNonZeroStats)))
+        {
+            WorldDatabase.RollbackTransaction();
+            markFailed();
+            continue;
+        }
+
+        std::function<void(bool)> callback = [this, key, newEntry, baseEntry = base.ItemId,
+            targetLv = key.targetEffectiveLevel, targetIlvl = key.targetItemLevel,
+            reqLv = key.requiredLevel, itemName = base.Name1](bool success)
+        {
+            {
+                std::lock_guard<std::mutex> lock(_registryMutex);
+                auto it = _persistenceRequests.find(key);
+                if (it == _persistenceRequests.end() || it->second.entry != newEntry)
+                    return;
+
+                if (success)
+                {
+                    it->second.state = PersistenceState::Committed;
+                    ++_committedStagedCount;
+                }
+                else
+                    _persistenceRequests.erase(it);
+            }
+
+            if (success)
+                sLog.outString("[ItemScaling] Saved variant %u for '%s' (Base %u) for next startup. Target Lv %u (Ilvl %u, ReqLv %u).",
+                    newEntry, itemName.c_str(), baseEntry, targetLv, targetIlvl, reqLv);
+            else
+                sLog.outError("[ItemScaling] Failed to persist variant %u for base %u.", newEntry, baseEntry);
+        };
+
+        if (!WorldDatabase.CommitTransaction(&callback))
+        {
+            WorldDatabase.RollbackTransaction();
+            markFailed();
+        }
+    }
+}
+
+void ItemScalingRegistry::ProcessPersistenceQueue()
+{
+    if (!_initialized.load(std::memory_order_acquire) ||
+        _shuttingDown.load(std::memory_order_acquire) ||
+        !sItemScalingConfig->Enable || !sItemScalingConfig->LiveEnable || !_familyCompatible)
+    {
+        return;
+    }
+
+    uint32 const batch = sItemScalingConfig->LiveMaxPublishPerTick > 0 ? sItemScalingConfig->LiveMaxPublishPerTick : 64;
+    DrainPersistenceQueue(batch, false);
+}
+
+void ItemScalingRegistry::OnShutdown()
+{
+    _shuttingDown.store(true, std::memory_order_release);
+
+    if (!_initialized.load(std::memory_order_acquire) ||
+        !sItemScalingConfig->Enable || !sItemScalingConfig->LiveEnable || !_familyCompatible)
+    {
+        return;
+    }
+
+    DrainPersistenceQueue(0, true);
+}
+
+uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto, uint8 targetEffectiveLevel,
+    uint16 targetItemLevel, uint8 formulaVersion, uint8 highestRealPlayerLevel, int32 randomPropertyId,
+    uint32* stagedEntry, bool* outAlreadyCommitted)
+{
+    if (stagedEntry)
+        *stagedEntry = 0;
+    if (outAlreadyCommitted)
+        *outAlreadyCommitted = false;
+
     if (!baseProto || !_initialized.load(std::memory_order_acquire))
     {
         return 0;
@@ -653,31 +807,21 @@ uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto,
     VariantKey key{baseProto->ItemId, targetEffectiveLevel, targetItemLevel, formulaVersion,
         ITEM_SCALING_GENERATOR_REVISION, required, randomPropertyId};
 
-    {
-        std::lock_guard<std::mutex> lock(_registryMutex);
-        if (_syntheticEntries.count(baseProto->ItemId))
-        {
-            return 0;
-        }
+    if (_syntheticEntries.count(baseProto->ItemId))
+        return 0;
 
-        auto it = _keyToEntry.find(key);
-        if (it != _keyToEntry.end())
-        {
-            return it->second;
-        }
-
-        if (_committedKeys.count(key))
-        {
-            return 0;
-        }
-    }
+    auto loaded = _keyToEntry.find(key);
+    if (loaded != _keyToEntry.end())
+        return loaded->second;
 
     if (_familyCompatible && sItemScalingConfig->LiveEnable && ValidKey(key) &&
         ItemScalingIdentity::CanCapture(*baseProto))
     {
-        return GenerateAndPersistLiveVariant(baseProto, key, highestRealPlayerLevel);
+        uint32 entry = EnqueueColdPersistence(baseProto, key, highestRealPlayerLevel, outAlreadyCommitted);
+        if (stagedEntry)
+            *stagedEntry = entry;
     }
-    else
+    else if (sItemScalingConfig->Debug)
     {
         sLog.outString("[ItemScaling] FindOrRequestVariant rejected item %u '%s': family=%d live=%d validKey=%d canCapture=%d",
             baseProto->ItemId, baseProto->Name1.c_str(), int(_familyCompatible), int(sItemScalingConfig->LiveEnable),
