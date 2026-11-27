@@ -1,7 +1,5 @@
 # Item Level Scaling
 
-![Fantasy adventurers and equipment around a campfire](readme-cover.png)
-
 Adapts eligible dungeon and raid drops to encounter or party level. Loaded variants can drop immediately. Newly generated variants are persisted for a later startup, while loot uses the original item until a variant is ready.
 
 ## Install
