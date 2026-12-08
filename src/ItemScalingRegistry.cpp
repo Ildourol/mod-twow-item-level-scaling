@@ -344,7 +344,8 @@ bool ItemScalingRegistry::ValidateSchema()
 bool ItemScalingRegistry::ResolveSyntheticEntryRange()
 {
     QueryResult* result = WorldDatabase.Query(
-        "SELECT COALESCE((SELECT MAX(entry) FROM item_template),0),"
+        "SELECT GREATEST(COALESCE((SELECT MAX(entry) FROM item_template),0),"
+        "COALESCE((SELECT MAX(entry) FROM mod_item_level_scaling_slot),0)),"
         "COALESCE((SELECT MAX(variant_entry) FROM scaled_item_variant),0)");
     if (!result)
     {
@@ -378,25 +379,47 @@ void ItemScalingRegistry::OnLoadCustomDatabaseTable()
     }
 
     EnsureSchema();
-    if (!ValidateSchema())
+    bool validSchema = ValidateSchema();
+
+    if (!sItemScalingLive->RecoverStagedTemplates())
+    {
+        sLog.outError("[ItemScaling] Live snapshot recovery failed; stopping startup to protect issued items.");
+        World::StopNow(ERROR_EXIT_CODE);
+        return;
+    }
+
+    if (!validSchema)
     {
         return;
     }
 
-    if (!ResolveSyntheticEntryRange() || !ItemScalingFormula::LoadStartupCurves(""))
+    if (!sItemScalingConfig->Enable)
+    {
+        // Validate live slot ownership even when disabled so existing character items remain protected.
+        if (!sItemScalingLive->ReserveSlots())
+        {
+            sLog.outError("[ItemScaling] Live slot ownership failed validation; stopping startup.");
+            World::StopNow(ERROR_EXIT_CODE);
+        }
+        return;
+    }
+
+    if (!ItemScalingFormula::LoadStartupCurves(""))
     {
         sLog.outError("[ItemScaling] Startup prerequisites failed; item scaling disabled for this run.");
         return;
     }
 
+    uint8 const genRev = sItemScalingConfig->GetGeneratorRevision();
+
     sLog.outString("[ItemScaling] Formula version %u, generator revision %u, target levels %u-%u, bracket %u.",
-        sItemScalingConfig->FormulaVersion, ITEM_SCALING_GENERATOR_REVISION,
+        sItemScalingConfig->FormulaVersion, genRev,
         sItemScalingConfig->MinLevel, sItemScalingConfig->MaxLevel, sItemScalingConfig->BracketStep);
 
     QueryResult* family = WorldDatabase.PQuery(
         "SELECT COUNT(*) FROM scaled_item_variant WHERE generator_revision=%u AND formula_version=%u "
-        "AND preserve_nonzero_stats<>%u", ITEM_SCALING_GENERATOR_REVISION,
-        sItemScalingConfig->FormulaVersion, uint32(sItemScalingConfig->PreserveNonZeroStats));
+        "AND preserve_nonzero_stats<>%u", uint32(genRev),
+        uint32(sItemScalingConfig->FormulaVersion), uint32(sItemScalingConfig->PreserveNonZeroStats));
     if (family)
     {
         _familyCompatible = family->Fetch()[0].GetUInt64() == 0;
@@ -411,6 +434,20 @@ void ItemScalingRegistry::OnLoadCustomDatabaseTable()
     {
         _familyCompatible = false;
         sLog.outError("[ItemScaling] Could not verify the active formula family; new variants are disabled.");
+    }
+
+    if (!sItemScalingLive->ReserveSlots())
+    {
+        sLog.outError("[ItemScaling] Could not reserve live slots; stopping startup before player login.");
+        _dbSynchronized = false;
+        World::StopNow(ERROR_EXIT_CODE);
+        return;
+    }
+
+    if (!ResolveSyntheticEntryRange())
+    {
+        sLog.outError("[ItemScaling] Could not resolve synthetic entry range; item scaling disabled for this run.");
+        return;
     }
 
     _dbSynchronized = true;
@@ -450,7 +487,10 @@ void ItemScalingRegistry::Initialize()
     {
         std::lock_guard<std::mutex> lock(_registryMutex);
         _keyToEntry.reserve(static_cast<std::size_t>(result->GetRowCount()));
+        _entryToKey.reserve(static_cast<std::size_t>(result->GetRowCount()));
         _syntheticEntries.reserve(static_cast<std::size_t>(result->GetRowCount()));
+
+        uint8 const activeGenRev = sItemScalingConfig->GetGeneratorRevision();
 
         do
         {
@@ -498,7 +538,8 @@ void ItemScalingRegistry::Initialize()
             }
 
             ++validated;
-            if (key.generatorRevision == ITEM_SCALING_GENERATOR_REVISION &&
+            _entryToKey.emplace(entry, key);
+            if (key.generatorRevision == activeGenRev &&
                 key.formulaVersion == sItemScalingConfig->FormulaVersion &&
                 fields[14].GetUInt8() == uint8(sItemScalingConfig->PreserveNonZeroStats))
             {
@@ -512,11 +553,16 @@ void ItemScalingRegistry::Initialize()
         delete result;
     }
 
+    {
+        std::lock_guard<std::mutex> lock(_registryMutex);
+        sItemScalingLive->IncludeOwnedEntries(_syntheticEntries);
+    }
+
     sItemScalingBaseline->BuildBaseline(&_syntheticEntries);
     _initialized.store(true, std::memory_order_release);
 
-    sLog.outString("[ItemScaling] Registry Initialized: %u validated, %u indexed, %u inactive family, %u missing templates, %u invalid.",
-        validated, static_cast<uint32>(_keyToEntry.size()), inactiveFamily, missingTemplate, invalid);
+    sLog.outString("[ItemScaling] Registry Initialized: %u validated, %u indexed, %u inactive family, %u missing templates, %u invalid, %u incompatible.",
+        validated, static_cast<uint32>(_keyToEntry.size()), inactiveFamily, missingTemplate, invalid, incompatible);
 
     if (missingTemplate)
     {
@@ -569,14 +615,14 @@ bool ItemScalingRegistry::IsSynthetic(uint32 entry) const
 uint32 ItemScalingRegistry::FindExistingVariant(ItemPrototype const* baseProto, uint8 targetEffectiveLevel,
     uint16 targetItemLevel, uint8 formulaVersion, uint8 highestRealPlayerLevel, int32 randomPropertyId) const
 {
-    if (!baseProto || !_initialized.load(std::memory_order_acquire))
+    if (!baseProto || !_initialized.load(std::memory_order_acquire) || _syntheticEntries.count(baseProto->ItemId))
     {
         return 0;
     }
 
     uint8 required = ItemScalingFormula::CalculateRequiredLevel(baseProto, targetEffectiveLevel, highestRealPlayerLevel);
     VariantKey key{baseProto->ItemId, targetEffectiveLevel, targetItemLevel, formulaVersion,
-        ITEM_SCALING_GENERATOR_REVISION, required, randomPropertyId};
+        sItemScalingConfig->GetGeneratorRevision(), required, randomPropertyId};
 
     return FindExistingVariantByKey(key);
 }
@@ -587,7 +633,25 @@ uint32 ItemScalingRegistry::FindExistingVariantByKey(VariantKey const& key) cons
         return 0;
 
     auto it = _keyToEntry.find(key);
-    return it != _keyToEntry.end() ? it->second : 0;
+    if (it != _keyToEntry.end())
+        return it->second;
+
+    return sItemScalingLive->Find(key);
+}
+
+bool ItemScalingRegistry::GetVariantKey(uint32 entry, VariantKey& outKey) const
+{
+    if (!_initialized.load(std::memory_order_acquire))
+        return false;
+
+    auto it = _entryToKey.find(entry);
+    if (it != _entryToKey.end())
+    {
+        outKey = it->second;
+        return true;
+    }
+
+    return sItemScalingLive->GetVariantKey(entry, outKey);
 }
 
 uint32 ItemScalingRegistry::EnqueueColdPersistence(ItemPrototype const* baseProto, VariantKey const& key, uint8 highestRealPlayerLevel,
@@ -600,7 +664,7 @@ uint32 ItemScalingRegistry::EnqueueColdPersistence(ItemPrototype const* baseProt
         _shuttingDown.load(std::memory_order_acquire) ||
         !_familyCompatible || !sItemScalingConfig->LiveEnable || !ValidKey(key) ||
         key.baseEntry != baseProto->ItemId || key.formulaVersion != sItemScalingConfig->FormulaVersion ||
-        key.generatorRevision != ITEM_SCALING_GENERATOR_REVISION || !ItemScalingIdentity::CanCapture(*baseProto))
+        key.generatorRevision != sItemScalingConfig->GetGeneratorRevision() || !ItemScalingIdentity::CanCapture(*baseProto))
     {
         return 0;
     }
@@ -805,7 +869,7 @@ uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto,
 
     uint8 required = ItemScalingFormula::CalculateRequiredLevel(baseProto, targetEffectiveLevel, highestRealPlayerLevel);
     VariantKey key{baseProto->ItemId, targetEffectiveLevel, targetItemLevel, formulaVersion,
-        ITEM_SCALING_GENERATOR_REVISION, required, randomPropertyId};
+        sItemScalingConfig->GetGeneratorRevision(), required, randomPropertyId};
 
     if (_syntheticEntries.count(baseProto->ItemId))
         return 0;
@@ -814,9 +878,29 @@ uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto,
     if (loaded != _keyToEntry.end())
         return loaded->second;
 
+    if (uint32 liveHit = sItemScalingLive->Find(key))
+        return liveHit;
+
     if (_familyCompatible && sItemScalingConfig->LiveEnable && ValidKey(key) &&
         ItemScalingIdentity::CanCapture(*baseProto))
     {
+        bool hasColdRequest = false;
+        {
+            std::lock_guard<std::mutex> lock(_registryMutex);
+            if (_committedKeys.count(key))
+                return 0;
+            hasColdRequest = (_persistenceRequests.find(key) != _persistenceRequests.end());
+        }
+
+        // Try immediate in-place live publication only if this key has not already been queued for cold persistence.
+        if (!hasColdRequest)
+        {
+            uint32 liveEntry = sItemScalingLive->FindOrRequest(*baseProto, key, highestRealPlayerLevel);
+            if (liveEntry != 0)
+                return liveEntry;
+        }
+
+        // Fall back to cold persistence when the live RAM slot pool is empty (e.g. first run before restart) or exhausted.
         uint32 entry = EnqueueColdPersistence(baseProto, key, highestRealPlayerLevel, outAlreadyCommitted);
         if (stagedEntry)
             *stagedEntry = entry;

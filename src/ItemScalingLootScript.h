@@ -11,7 +11,10 @@
 
 class Map;
 class Creature;
+class WorldObject;
+class LootStore;
 struct CreatureInfo;
+struct LootStoreItem;
 namespace ItemScalingTarget { struct Input; }
 
 class ItemScalingLootScript
@@ -26,6 +29,9 @@ public:
 
     static void PrepareLoot(Loot* loot, Player* owner, Creature const* creature = nullptr,
         CreatureInfo const* sourceOverride = nullptr, bool prewarm = false);
+
+    static void ScaleLootStoreItem(LootStoreItem& storeItem, Loot& loot, LootStore const* store = nullptr,
+        Player const* lootOwnerOverride = nullptr, WorldObject const* lootedOverride = nullptr);
 };
 
 void AddItemScalingLootScripts();

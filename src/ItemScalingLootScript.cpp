@@ -105,31 +105,30 @@ static uint8 GetHighestEligibleRealPlayerLevel(Map const* map)
         }
     }
 
-    // 1. Non-GM real human players take top priority
-    if (highestRealNonGM > 0)
+    if (sItemScalingConfig->RealPlayersOnly)
     {
-        return highestRealNonGM;
-    }
-
-    // 2. Real GM players take priority if enabled or if no non-GM real player exists
-    if (highestRealGM > 0 && (sItemScalingConfig->IncludeGameMasters || !sItemScalingConfig->RealPlayersOnly || highestBot == 0))
-    {
-        return highestRealGM;
-    }
-
-    // 3. Fallback to highest bot level so all-bot parties or bot-dungeon runs scale properly
-    if (highestBot > 0)
-    {
+        if (highestRealNonGM > 0 && highestRealGM > 0 && sItemScalingConfig->IncludeGameMasters)
+        {
+            return std::max(highestRealNonGM, highestRealGM);
+        }
+        if (highestRealNonGM > 0)
+        {
+            return highestRealNonGM;
+        }
+        if (highestRealGM > 0 && sItemScalingConfig->IncludeGameMasters)
+        {
+            return highestRealGM;
+        }
+        // Fallback to highest bot level for all-bot dungeon runs when no eligible human player is present.
         return highestBot;
     }
 
-    // 4. Final fallback for GM
-    if (highestRealGM > 0)
+    uint8 best = std::max(highestRealNonGM, highestBot);
+    if (sItemScalingConfig->IncludeGameMasters)
     {
-        return highestRealGM;
+        best = std::max(best, highestRealGM);
     }
-
-    return 0;
+    return best;
 }
 
 static bool IsEligibleInstanceMap(Map const* map)
@@ -154,6 +153,32 @@ static bool IsEligibleInstanceMap(Map const* map)
         if (!sItemScalingConfig->ScaleRaids)
         {
             return false;
+        }
+
+        DungeonMap const* dMap = reinterpret_cast<DungeonMap const*>(map);
+        uint32 maxPlayers = dMap ? dMap->GetMaxPlayers() : 0;
+        if (maxPlayers > 0)
+        {
+            if (maxPlayers <= 10 && !sItemScalingConfig->ScaleRaid10M)
+            {
+                return false;
+            }
+            if (maxPlayers == 15 && !sItemScalingConfig->ScaleRaid15M)
+            {
+                return false;
+            }
+            if (maxPlayers == 20 && !sItemScalingConfig->ScaleRaid20M)
+            {
+                return false;
+            }
+            if (maxPlayers > 20 && maxPlayers <= 25 && !sItemScalingConfig->ScaleRaid25M)
+            {
+                return false;
+            }
+            if (maxPlayers > 25 && !sItemScalingConfig->ScaleRaid40M)
+            {
+                return false;
+            }
         }
     }
     else
@@ -212,31 +237,33 @@ Player* ItemScalingLootScript::GetEligibleOwner(Map const* map)
         }
     }
 
-    // 1. Non-GM real human players take top priority
-    if (realNonGMOwner)
+    if (sItemScalingConfig->RealPlayersOnly)
     {
-        return realNonGMOwner;
-    }
-
-    // 2. Real GM players take priority if enabled or if no non-GM real player exists
-    if (realGMOwner && (sItemScalingConfig->IncludeGameMasters || !sItemScalingConfig->RealPlayersOnly || !botOwner))
-    {
-        return realGMOwner;
-    }
-
-    // 3. Fallback to bot owner for all-bot groups or bot testing
-    if (botOwner)
-    {
+        if (realNonGMOwner && realGMOwner && sItemScalingConfig->IncludeGameMasters)
+        {
+            return realGMOwner->GetLevel() > realNonGMOwner->GetLevel() ? realGMOwner : realNonGMOwner;
+        }
+        if (realNonGMOwner)
+        {
+            return realNonGMOwner;
+        }
+        if (realGMOwner && sItemScalingConfig->IncludeGameMasters)
+        {
+            return realGMOwner;
+        }
         return botOwner;
     }
 
-    // 4. Final fallback
-    if (realGMOwner)
+    Player* best = realNonGMOwner;
+    if (botOwner && (!best || botOwner->GetLevel() > best->GetLevel()))
     {
-        return realGMOwner;
+        best = botOwner;
     }
-
-    return nullptr;
+    if (realGMOwner && sItemScalingConfig->IncludeGameMasters && (!best || realGMOwner->GetLevel() > best->GetLevel()))
+    {
+        best = realGMOwner;
+    }
+    return best;
 }
 
 static uint8 ResolveEffectiveCreatureLevel(
@@ -450,6 +477,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
                 return;
             }
         }
+        sItemScalingLive->BeginLoot(*loot, *lootOwner);
     }
 
     uint8 requestedTarget = 0;
@@ -521,40 +549,64 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             continue;
         }
 
+        uint8 effectiveRequested = requestedTarget;
+        uint8 effectiveTarget = lTarget;
+
+        if (sItemScalingConfig->VarianceScope == 1 && !prewarm &&
+            (sItemScalingConfig->FloorVarianceEnable || sItemScalingConfig->CeilingVarianceEnable))
+        {
+            uint8 bFloor = sItemScalingConfig->GetDynamicFloor(map);
+            uint8 bCeil = sItemScalingConfig->GetDynamicCeiling(map);
+            int8 fDelta = sItemScalingConfig->FloorVarianceEnable
+                ? ItemScalingConfig::RollVarianceDelta(sItemScalingConfig->GetDynamicFloorVarianceWeights(map))
+                : 0;
+            int8 cDelta = sItemScalingConfig->CeilingVarianceEnable
+                ? ItemScalingConfig::RollVarianceDelta(sItemScalingConfig->GetDynamicCeilingVarianceWeights(map))
+                : 0;
+
+            ItemScalingTarget::Input itemInput = baseTargetInput;
+            itemInput.floor = static_cast<uint8>(std::clamp<int32>(static_cast<int32>(bFloor) + fDelta, 0, 80));
+            itemInput.ceiling = static_cast<uint8>(std::clamp<int32>(static_cast<int32>(bCeil) + cDelta, 0, 80));
+
+            effectiveRequested = ItemScalingTarget::Resolve(itemInput);
+            effectiveTarget = ItemScalingSafety::Bracket(effectiveRequested, sItemScalingConfig->MinLevel,
+                sItemScalingConfig->MaxLevel, sItemScalingConfig->BracketStep);
+        }
+
         uint8 origRefLevel = ItemScalingFormula::GetNativeReferenceLevel(baseProto);
 
         if (sItemScalingConfig->PreserveNativeLoot &&
-            ItemScalingFormula::IsNativeTargetMatch(baseProto, requestedTarget, lTarget, highestRealPlayerLevel))
+            ItemScalingFormula::IsNativeTargetMatch(baseProto, effectiveRequested, effectiveTarget, highestRealPlayerLevel))
         {
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Preserved native item %u '%s' (Native level %u matches target %u/bracket %u/player %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, requestedTarget, lTarget, highestRealPlayerLevel);
+                    baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
             }
             continue;
         }
 
-        if (!sItemScalingConfig->ScaleDown && lTarget < origRefLevel)
+        if (!sItemScalingConfig->ScaleDown && effectiveTarget < origRefLevel)
         {
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (ScaleDown disabled: lTarget %u < origRef %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), lTarget, origRefLevel);
+                    baseProto->ItemId, baseProto->Name1.c_str(), effectiveTarget, origRefLevel);
             }
             continue;
         }
-        if (!sItemScalingConfig->ScaleUp && lTarget > origRefLevel)
+        if (!sItemScalingConfig->ScaleUp && effectiveTarget > origRefLevel)
         {
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (ScaleUp disabled: lTarget %u > origRef %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), lTarget, origRefLevel);
+                    baseProto->ItemId, baseProto->Name1.c_str(), effectiveTarget, origRefLevel);
             }
             continue;
         }
 
-        uint16 targetIlvl = sItemScalingBaseline->CalculateTargetItemLevel(baseProto, lTarget, origRefLevel);
-        if (targetIlvl == 0 || (targetIlvl == baseProto->ItemLevel && lTarget == origRefLevel))
+        uint16 targetIlvl = sItemScalingBaseline->CalculateTargetItemLevel(baseProto, effectiveTarget, origRefLevel);
+        if (targetIlvl == 0 || (targetIlvl == baseProto->ItemLevel && effectiveTarget == origRefLevel))
         {
             if (sItemScalingConfig->Debug && !prewarm)
             {
@@ -576,6 +628,10 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             randomPropId = item.randomPropertyId;
             if (randomPropId == 0)
             {
+                if (prewarm)
+                {
+                    continue;
+                }
                 randomPropId = Item::GenerateItemRandomPropertyId(baseProto->ItemId);
             }
             if (randomPropId == 0 || !ItemScalingFormula::CanBakeRandomProperty(*baseProto, randomPropId))
@@ -592,12 +648,12 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
         if (sItemScalingConfig->Debug && !prewarm)
         {
             sLog.outString("[ItemScaling] Scaling item %u '%s' (Native Lv %u, Ilvl %u) -> Target Level %u (Ilvl %u)",
-                baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, baseProto->ItemLevel, lTarget, targetIlvl);
+                baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, baseProto->ItemLevel, effectiveTarget, targetIlvl);
         }
 
         uint32 variantEntry = sItemScalingRegistry->FindOrRequestVariant(
             baseProto,
-            lTarget,
+            effectiveTarget,
             targetIlvl,
             sItemScalingConfig->FormulaVersion,
             highestRealPlayerLevel,
@@ -606,14 +662,270 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
 
         if (variantEntry != 0 && variantEntry != item.itemid)
         {
-            sLog.outString("[ItemScaling] Scaled loot item %u -> variant %u for '%s'",
-                item.itemid, variantEntry, baseProto->Name1.c_str());
+            if (sItemScalingConfig->Debug && !prewarm)
+            {
+                sLog.outString("[ItemScaling] Scaled loot item %u -> variant %u for '%s'",
+                    item.itemid, variantEntry, baseProto->Name1.c_str());
+            }
             item.itemid = variantEntry;
             if (randomPropId != 0)
             {
                 item.randomPropertyId = 0;
             }
         }
+    }
+}
+
+namespace
+{
+    struct ActiveLootGenerationContext
+    {
+        Loot const* loot{nullptr};
+        LootStore const* store{nullptr};
+        Player const* lootOwner{nullptr};
+        WorldObject const* looted{nullptr};
+        bool levelsResolved{false};
+        bool eligible{false};
+        uint8 requestedTarget{0};
+        uint8 bracketedTarget{0};
+        uint8 highestRealPlayerLevel{0};
+        ItemScalingTarget::Input baseTargetInput{};
+    };
+
+    thread_local ActiveLootGenerationContext tActiveLootContext;
+}
+
+void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& loot, LootStore const* store,
+    Player const* lootOwnerOverride, WorldObject const* lootedOverride)
+{
+    if (!sItemScalingConfig->Enable || storeItem.needs_quest || storeItem.mincountOrRef <= 0 || storeItem.itemid == 0)
+    {
+        return;
+    }
+
+    if (sItemScalingRegistry->IsSynthetic(storeItem.itemid) || sItemScalingLive->IsReserved(storeItem.itemid))
+    {
+        return;
+    }
+
+    WorldObject const* target = lootedOverride ? lootedOverride : loot.GetLootTarget();
+
+    if (store != nullptr)
+    {
+        bool const isCreatureLoot = (store == &LootTemplates_Creature);
+        bool const isGameObjectLoot = (store == &LootTemplates_Gameobject);
+        bool const isItemContainerLoot = (store == &LootTemplates_Item);
+
+        if (!isCreatureLoot && !isGameObjectLoot && !isItemContainerLoot)
+        {
+            return;
+        }
+        if ((isGameObjectLoot || isItemContainerLoot) && !sItemScalingConfig->ScaleChests)
+        {
+            return;
+        }
+    }
+    else
+    {
+        if (!target)
+        {
+            return;
+        }
+        if (target->GetTypeId() == TYPEID_GAMEOBJECT)
+        {
+            if (!sItemScalingConfig->ScaleChests)
+            {
+                return;
+            }
+        }
+        else if (target->GetTypeId() != TYPEID_UNIT)
+        {
+            return;
+        }
+    }
+
+    if (target && target->GetTypeId() == TYPEID_GAMEOBJECT)
+    {
+        GameObject const* go = static_cast<GameObject const*>(target);
+        if (go->GetGoType() != GAMEOBJECT_TYPE_CHEST)
+        {
+            return;
+        }
+    }
+
+    Creature const* creature = (target && target->GetTypeId() == TYPEID_UNIT)
+        ? static_cast<Creature const*>(target) : nullptr;
+
+    Map const* map = target ? target->FindMap() : (lootOwnerOverride ? lootOwnerOverride->FindMap() : nullptr);
+    if (!IsEligibleInstanceMap(map))
+    {
+        return;
+    }
+
+    Player const* owner = lootOwnerOverride ? lootOwnerOverride : GetEligibleOwner(map);
+    if (!owner)
+    {
+        return;
+    }
+
+    ItemPrototype const* baseProto = sObjectMgr.GetItemPrototype(storeItem.itemid);
+    if (!baseProto || !ItemScalingFormula::IsScalableEquipment(baseProto))
+    {
+        return;
+    }
+
+    if (baseProto->StartQuest != 0 || baseProto->ScriptId != 0)
+    {
+        return;
+    }
+
+    if (!sItemScalingConfig->ScaleUniqueItems &&
+        (baseProto->MaxCount != 0 || (baseProto->Flags & ITEM_FLAG_UNIQUE_EQUIPPED)))
+    {
+        return;
+    }
+
+    if (!sItemScalingConfig->IsQualityEnabled(baseProto->Quality))
+    {
+        if (sItemScalingConfig->Debug)
+        {
+            sLog.outString("[ItemScaling] Skipped item %u '%s' (Quality %u not enabled)",
+                baseProto->ItemId, baseProto->Name1.c_str(), baseProto->Quality);
+        }
+        return;
+    }
+
+    if (sItemScalingConfig->IsItemExcluded(baseProto->ItemId))
+    {
+        if (sItemScalingConfig->Debug)
+        {
+            sLog.outString("[ItemScaling] Skipped item %u '%s' (Item ID explicitly excluded)",
+                baseProto->ItemId, baseProto->Name1.c_str());
+        }
+        return;
+    }
+
+    uint8 requestedTarget = 0;
+    uint8 lTarget = 0;
+    uint8 highestRealPlayerLevel = 0;
+    ItemScalingTarget::Input baseTargetInput{};
+
+    bool const useCachedContext = (tActiveLootContext.loot == &loot);
+    if (useCachedContext)
+    {
+        if (!tActiveLootContext.levelsResolved)
+        {
+            tActiveLootContext.levelsResolved = true;
+            tActiveLootContext.eligible = ResolveTargetLevels(
+                map, owner, nullptr, creature,
+                tActiveLootContext.requestedTarget,
+                tActiveLootContext.bracketedTarget,
+                tActiveLootContext.highestRealPlayerLevel,
+                false,
+                &tActiveLootContext.baseTargetInput);
+        }
+        if (!tActiveLootContext.eligible)
+        {
+            return;
+        }
+        requestedTarget = tActiveLootContext.requestedTarget;
+        lTarget = tActiveLootContext.bracketedTarget;
+        highestRealPlayerLevel = tActiveLootContext.highestRealPlayerLevel;
+        baseTargetInput = tActiveLootContext.baseTargetInput;
+    }
+    else
+    {
+        if (!ResolveTargetLevels(map, owner, nullptr, creature, requestedTarget, lTarget, highestRealPlayerLevel, false, &baseTargetInput))
+        {
+            return;
+        }
+    }
+
+    uint8 effectiveRequested = requestedTarget;
+    uint8 effectiveTarget = lTarget;
+
+    if (sItemScalingConfig->VarianceScope == 1 &&
+        (sItemScalingConfig->FloorVarianceEnable || sItemScalingConfig->CeilingVarianceEnable))
+    {
+        uint8 bFloor = sItemScalingConfig->GetDynamicFloor(map);
+        uint8 bCeil = sItemScalingConfig->GetDynamicCeiling(map);
+        int8 fDelta = sItemScalingConfig->FloorVarianceEnable
+            ? ItemScalingConfig::RollVarianceDelta(sItemScalingConfig->GetDynamicFloorVarianceWeights(map))
+            : 0;
+        int8 cDelta = sItemScalingConfig->CeilingVarianceEnable
+            ? ItemScalingConfig::RollVarianceDelta(sItemScalingConfig->GetDynamicCeilingVarianceWeights(map))
+            : 0;
+
+        ItemScalingTarget::Input itemInput = baseTargetInput;
+        itemInput.floor = static_cast<uint8>(std::clamp<int32>(static_cast<int32>(bFloor) + fDelta, 0, 80));
+        itemInput.ceiling = static_cast<uint8>(std::clamp<int32>(static_cast<int32>(bCeil) + cDelta, 0, 80));
+
+        effectiveRequested = ItemScalingTarget::Resolve(itemInput);
+        effectiveTarget = ItemScalingSafety::Bracket(effectiveRequested, sItemScalingConfig->MinLevel,
+            sItemScalingConfig->MaxLevel, sItemScalingConfig->BracketStep);
+    }
+
+    uint8 origRefLevel = ItemScalingFormula::GetNativeReferenceLevel(baseProto);
+
+    if (sItemScalingConfig->PreserveNativeLoot &&
+        ItemScalingFormula::IsNativeTargetMatch(baseProto, effectiveRequested, effectiveTarget, highestRealPlayerLevel))
+    {
+        if (sItemScalingConfig->Debug)
+        {
+            sLog.outString("[ItemScaling] Preserved native item %u '%s' (Native level %u matches target %u/bracket %u/player %u)",
+                baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
+        }
+        return;
+    }
+
+    if (!sItemScalingConfig->ScaleDown && effectiveTarget < origRefLevel)
+    {
+        return;
+    }
+    if (!sItemScalingConfig->ScaleUp && effectiveTarget > origRefLevel)
+    {
+        return;
+    }
+
+    uint16 targetIlvl = sItemScalingBaseline->CalculateTargetItemLevel(baseProto, effectiveTarget, origRefLevel);
+    if (targetIlvl == 0 || (targetIlvl == baseProto->ItemLevel && effectiveTarget == origRefLevel))
+    {
+        return;
+    }
+
+    bool const hasRandomProps = (baseProto->RandomProperty != 0);
+    if (hasRandomProps && sItemScalingConfig->RandomSuffixMode == RandomSuffixScalingMode::Skip)
+    {
+        return;
+    }
+
+    int32 randomPropId = 0;
+    if (hasRandomProps && sItemScalingConfig->RandomSuffixMode == RandomSuffixScalingMode::Bake)
+    {
+        randomPropId = Item::GenerateItemRandomPropertyId(baseProto->ItemId);
+        if (randomPropId == 0 || !ItemScalingFormula::CanBakeRandomProperty(*baseProto, randomPropId))
+        {
+            return;
+        }
+    }
+
+    uint32 variantEntry = sItemScalingRegistry->FindOrRequestVariant(
+        baseProto,
+        effectiveTarget,
+        targetIlvl,
+        sItemScalingConfig->FormulaVersion,
+        highestRealPlayerLevel,
+        randomPropId
+    );
+
+    if (variantEntry != 0 && variantEntry != storeItem.itemid)
+    {
+        if (sItemScalingConfig->Debug)
+        {
+            sLog.outString("[ItemScaling] Intercepted loot item %u '%s' -> variant %u (Target Lv %u, Ilvl %u)",
+                storeItem.itemid, baseProto->Name1.c_str(), variantEntry, effectiveTarget, targetIlvl);
+        }
+        storeItem.itemid = variantEntry;
     }
 }
 
@@ -663,6 +975,46 @@ namespace
             &creature->loot
         };
     }
+
+    class ItemScalingUniversalLootScript : public LootScript
+    {
+    public:
+        ItemScalingUniversalLootScript() : LootScript("ItemScalingUniversalLootScript") {}
+
+        bool OnBeforeLootGenerated(Loot& loot, uint32 /*lootId*/, LootTemplate const& /*lootTemplate*/,
+            LootStore const& lootStore, Player const* lootOwner, bool /*personal*/, bool /*noEmptyError*/,
+            WorldObject const* looted) override
+        {
+            tActiveLootContext = ActiveLootGenerationContext{};
+            tActiveLootContext.loot = &loot;
+            tActiveLootContext.store = &lootStore;
+            tActiveLootContext.lootOwner = lootOwner;
+            tActiveLootContext.looted = looted;
+
+            if (lootOwner)
+            {
+                sItemScalingLive->BeginLoot(loot, *lootOwner);
+            }
+
+            return false; // Let core run normal template processing; each item is intercepted in OnBeforeLootItemAdded.
+        }
+
+        void OnBeforeLootItemAdded(LootStoreItem& storeItem, Loot& loot) override
+        {
+            if (tActiveLootContext.loot == &loot)
+            {
+                ItemScalingLootScript::ScaleLootStoreItem(
+                    storeItem, loot,
+                    tActiveLootContext.store,
+                    tActiveLootContext.lootOwner,
+                    tActiveLootContext.looted);
+            }
+            else
+            {
+                ItemScalingLootScript::ScaleLootStoreItem(storeItem, loot);
+            }
+        }
+    };
 
     class ItemScalingUnitScript : public UnitScript
     {
@@ -728,35 +1080,10 @@ namespace
     public:
         explicit ItemScalingSessionScript(WorldSession* session) : m_session(session) {}
 
-        void OnLoot(ObjectGuid guid, LootType /*lootType*/) override
+        void OnLoot(ObjectGuid /*guid*/, LootType /*lootType*/) override
         {
-            if (!sItemScalingConfig->Enable || !sItemScalingConfig->ScaleChests || !m_session)
-            {
-                return;
-            }
-
-            Player* player = m_session->GetPlayer();
-            if (!player || !player->IsInWorld())
-            {
-                return;
-            }
-
-            Map* map = player->GetMap();
-            if (!map || !map->IsDungeon() || map->IsBattleGround())
-            {
-                return;
-            }
-
-            if (guid.IsGameObject())
-            {
-                if (GameObject* go = map->GetGameObject(guid))
-                {
-                    if (go->GetGoType() == GAMEOBJECT_TYPE_CHEST && !go->loot.empty())
-                    {
-                        ItemScalingLootScript::PrepareLoot(&go->loot, player, nullptr, nullptr);
-                    }
-                }
-            }
+            // Chest loot is already scaled once during Loot::FillLoot via ItemScalingUniversalLootScript::OnBeforeLootItemAdded.
+            // Re-evaluating on OnLoot would re-roll variance when a second player reopens the same chest.
         }
 
     private:
@@ -830,6 +1157,7 @@ namespace
 
 void AddItemScalingLootScripts()
 {
+    new ItemScalingUniversalLootScript();
     new ItemScalingUnitScript();
     new ItemScalingPlayerScript();
 }

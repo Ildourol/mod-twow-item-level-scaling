@@ -20,7 +20,8 @@ class ItemScalingConfig
 public:
     static ItemScalingConfig* instance();
 
-    void Load();
+    void Load(bool reload = false);
+    [[nodiscard]] uint8 GetGeneratorRevision() const;
 
     bool Enable{true};
     bool ScaleDungeons{true};
@@ -39,7 +40,7 @@ public:
     uint8 MinLevel{1};
     uint8 MaxLevel{60};
     bool RealPlayersOnly{true};
-    bool IncludeGameMasters{false};
+    bool IncludeGameMasters{true};
     bool ScaleUp{true};
     bool ScaleDown{true};
     bool ScaleExistingScalingItems{false};
@@ -52,6 +53,7 @@ public:
     bool ScaleEpic{true};
     bool ScaleLegendary{true};
     bool ScaleArtifact{true};
+    bool ScaleHeirloom{false};
 
     RandomSuffixScalingMode RandomSuffixMode{RandomSuffixScalingMode::Bake};
 
@@ -66,6 +68,12 @@ public:
 
     uint8 DynamicFloorHeroicDungeons{3};
     uint8 DynamicCeilingHeroicDungeons{0};
+    uint8 DynamicFloorHeroicDungeonsTBC{3};
+    uint8 DynamicCeilingHeroicDungeonsTBC{0};
+    uint8 DynamicFloorHeroicDungeonsWrath{3};
+    uint8 DynamicCeilingHeroicDungeonsWrath{0};
+    uint8 DynamicFloorHeroicRaids{3};
+    uint8 DynamicCeilingHeroicRaids{0};
 
     uint8 DynamicFloorRaid10M{3};
     uint8 DynamicCeilingRaid10M{0};
@@ -94,8 +102,14 @@ public:
     VarianceWeights CeilingVarianceDungeons;
     VarianceWeights FloorVarianceHeroicDungeons;
     VarianceWeights CeilingVarianceHeroicDungeons;
+    VarianceWeights FloorVarianceHeroicDungeonsTBC;
+    VarianceWeights CeilingVarianceHeroicDungeonsTBC;
+    VarianceWeights FloorVarianceHeroicDungeonsWrath;
+    VarianceWeights CeilingVarianceHeroicDungeonsWrath;
     VarianceWeights FloorVarianceRaids;
     VarianceWeights CeilingVarianceRaids;
+    VarianceWeights FloorVarianceHeroicRaids;
+    VarianceWeights CeilingVarianceHeroicRaids;
 
     VarianceWeights FloorVarianceRaid10M;
     VarianceWeights CeilingVarianceRaid10M;

@@ -26,12 +26,16 @@ public:
     ItemScalingLive();
     ~ItemScalingLive();
 
-    bool RecoverStagedTemplates(); // startup, before ObjectMgr loads items
+    bool RecoverStagedTemplates(); // startup: promote durable live staging tables
+    bool ReserveSlots();           // startup: pre-allocate placeholder template slots
     void Initialize();
     void Update(uint32 diff);
+    void OnShutdown();
     void IncludeOwnedEntries(std::unordered_set<uint32>& entries) const;
 
     uint32 Find(VariantKey const& key) const;
+    uint32 FindOrRequest(ItemPrototype const& base, VariantKey const& key, uint8 playerLevel);
+    bool GetVariantKey(uint32 entry, VariantKey& outKey) const;
     bool IsReserved(uint32 entry) const;
     void BeginLoot(Loot const& loot, Player const& owner);
     void TrackLoot(Loot const& loot, Player const& owner, std::size_t index, VariantKey const& key);
@@ -43,11 +47,13 @@ public:
     struct Diagnostics
     {
         bool enabled{false};
+        uint8 generationMode{2};
         std::size_t available{0};
         std::size_t queued{0};
         std::size_t pending{0};
         std::size_t durable{0};
         std::size_t ready{0};
+        std::size_t failures{0};
     };
     Diagnostics GetDiagnostics() const;
 

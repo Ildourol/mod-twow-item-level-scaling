@@ -23,7 +23,7 @@ ItemScalingWorldScript::ItemScalingWorldScript()
 
 void ItemScalingWorldScript::OnLoadCustomDatabaseTable()
 {
-    sItemScalingConfig->Load();
+    sItemScalingConfig->Load(false);
     if (!sItemScalingRegistry->IsDbSynchronized())
     {
         sItemScalingRegistry->OnLoadCustomDatabaseTable();
@@ -40,7 +40,11 @@ void ItemScalingWorldScript::OnBeforeWorldInitialized()
         return;
     }
 
-    ItemScalingEquipSpell::Initialize();
+    if (sItemScalingConfig->ScaleEquipSpells)
+    {
+        ItemScalingEquipSpell::Initialize();
+    }
+
     sItemScalingRegistry->Initialize();
     sItemScalingLive->Initialize();
 }
@@ -53,19 +57,23 @@ void ItemScalingWorldScript::OnUpdate(uint32 diff)
 
 void ItemScalingWorldScript::OnShutdown()
 {
+    sItemScalingLive->OnShutdown();
     sItemScalingRegistry->OnShutdown();
 }
 
 void ItemScalingWorldScript::OnAfterConfigLoad(bool reload)
 {
+    sItemScalingConfig->Load(reload);
     if (reload)
     {
-        sLog.outString("[ItemScaling] Configuration changes take effect after a worldserver restart.");
+        sLog.outString("[ItemScaling] Operational configuration reloaded successfully.");
         return;
     }
 
-    sItemScalingConfig->Load();
-    sItemScalingRegistry->OnLoadCustomDatabaseTable();
+    if (!sItemScalingRegistry->IsDbSynchronized())
+    {
+        sItemScalingRegistry->OnLoadCustomDatabaseTable();
+    }
 }
 
 void AddItemScalingWorldScripts()

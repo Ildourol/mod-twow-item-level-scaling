@@ -5,7 +5,9 @@
 
 [ModuleConf]
 
-# ItemScaling settings take effect at worldserver startup.
+# Reload operational settings with .reload config.
+# Live.*, SyntheticEntry.*, FormulaVersion, PreserveNonZeroStats, ScaleEquipSpells,
+# and RandomSuffix.Mode are loaded at startup.
 
 ###################################################################################################
 # GENERAL MODULE CONFIGURATION
@@ -159,6 +161,7 @@ ItemScaling.ScaleExistingScalingItems = 0
 #
 #    ItemScaling.PreserveNonZeroStats
 #        Description: Ensures non-zero item statistics never round down to 0 during scaling.
+#                     Changing this option requires a restart.
 #        Default:     1 - Enabled
 #                     0 - Disabled
 #
@@ -170,6 +173,7 @@ ItemScaling.PreserveNonZeroStats = 1
 #        Description: Enable scaling of passive on-equip special effects (e.g. Armor Penetration,
 #                     Mana Regen / MP5, Spell Damage / Spell Power, Healing Done, Attack Power,
 #                     Ranged Attack Power, Defense, Shield Block Value, Health Regen / HP5, School Damage).
+#                     Changing this option requires a restart. Both settings use generator revision 2.
 #        Default:     1 - Enabled
 #                     0 - Disabled
 #
@@ -194,20 +198,26 @@ ItemScaling.ScaleEpic = 1
 ItemScaling.ScaleLegendary = 1
 ItemScaling.ScaleArtifact = 1
 
-# Backward-compatible quality aliases:
-ItemScaling.Quality.Poor = 1
-ItemScaling.Quality.Normal = 1
-ItemScaling.Quality.Uncommon = 1
-ItemScaling.Quality.Rare = 1
-ItemScaling.Quality.Epic = 1
-ItemScaling.Quality.Legendary = 1
-ItemScaling.Quality.Artifact = 1
+# Upstream heirloom quality (7) compatibility setting. The stock Turtle core
+# normalizes quality 7 to Common and the module preserves account-bound loot.
+# ItemScaling.Quality.Heirloom is a fallback alias.
+ItemScaling.ScaleHeirloom = 0
+
+# Backward-compatible quality aliases (commented out so ItemScaling.Scale* takes effect):
+# ItemScaling.Quality.Poor = 1
+# ItemScaling.Quality.Normal = 1
+# ItemScaling.Quality.Uncommon = 1
+# ItemScaling.Quality.Rare = 1
+# ItemScaling.Quality.Epic = 1
+# ItemScaling.Quality.Legendary = 1
+# ItemScaling.Quality.Artifact = 1
 
 #
 #    ItemScaling.RandomSuffix.Mode
 #        Description: Handling of items with random property enchantments.
 #                     0 - Skip: Preserve original Blizzard item without scaling.
 #                     1 - Bake: Permanently bake rolled enchantment stats into template.
+#                     Changing this option requires a restart.
 #        Default:     1 - Bake
 #
 
@@ -243,11 +253,23 @@ ItemScaling.Dynamic.Ceiling.Dungeons = 0
 ItemScaling.Dynamic.Floor.HeroicDungeons = 3
 ItemScaling.Dynamic.Ceiling.HeroicDungeons = 0
 
+# Heroic and expansion-specific settings apply when the caller provides that category.
+# Standard Turtle maps use the normal categories. Omitted expansion settings
+# inherit HeroicDungeons, and omitted heroic raid sizes inherit HeroicRaids.
+ItemScaling.Dynamic.Floor.HeroicDungeons.TBC = 3
+ItemScaling.Dynamic.Ceiling.HeroicDungeons.TBC = 0
+ItemScaling.Dynamic.Floor.HeroicDungeons.Wrath = 3
+ItemScaling.Dynamic.Ceiling.HeroicDungeons.Wrath = 0
+
 ItemScaling.Dynamic.Floor.Raids = 3
 ItemScaling.Dynamic.Ceiling.Raids = 0
+ItemScaling.Dynamic.Floor.HeroicRaids = 3
+ItemScaling.Dynamic.Ceiling.HeroicRaids = 0
 
 ItemScaling.Dynamic.Floor.Raid10M = 3
 ItemScaling.Dynamic.Ceiling.Raid10M = 0
+ItemScaling.Dynamic.Floor.Raid10MHeroic = 3
+ItemScaling.Dynamic.Ceiling.Raid10MHeroic = 0
 
 ItemScaling.Dynamic.Floor.Raid15M = 3
 ItemScaling.Dynamic.Ceiling.Raid15M = 0
@@ -257,6 +279,8 @@ ItemScaling.Dynamic.Ceiling.Raid20M = 0
 
 ItemScaling.Dynamic.Floor.Raid25M = 3
 ItemScaling.Dynamic.Ceiling.Raid25M = 0
+ItemScaling.Dynamic.Floor.Raid25MHeroic = 3
+ItemScaling.Dynamic.Ceiling.Raid25MHeroic = 0
 
 ItemScaling.Dynamic.Floor.Raid40M = 3
 ItemScaling.Dynamic.Ceiling.Raid40M = 0
@@ -274,17 +298,28 @@ ItemScaling.Dynamic.Floor.Variance.Dungeons = "-1:20.0, -2:10.0, -3:5.0"
 ItemScaling.Dynamic.Ceiling.Variance.Dungeons = ""
 ItemScaling.Dynamic.Floor.Variance.HeroicDungeons = "-1:20.0, -2:10.0, -3:5.0"
 ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons = ""
+# Empty expansion weights inherit the general heroic dungeon weights.
+ItemScaling.Dynamic.Floor.Variance.HeroicDungeons.TBC = ""
+ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons.TBC = ""
+ItemScaling.Dynamic.Floor.Variance.HeroicDungeons.Wrath = ""
+ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons.Wrath = ""
 ItemScaling.Dynamic.Floor.Variance.Raids = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raids = ""
+ItemScaling.Dynamic.Floor.Variance.HeroicRaids = ""
+ItemScaling.Dynamic.Ceiling.Variance.HeroicRaids = ""
 
 ItemScaling.Dynamic.Floor.Variance.Raid10M = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raid10M = ""
+ItemScaling.Dynamic.Floor.Variance.Raid10MHeroic = ""
+ItemScaling.Dynamic.Ceiling.Variance.Raid10MHeroic = ""
 ItemScaling.Dynamic.Floor.Variance.Raid15M = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raid15M = ""
 ItemScaling.Dynamic.Floor.Variance.Raid20M = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raid20M = ""
 ItemScaling.Dynamic.Floor.Variance.Raid25M = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raid25M = ""
+ItemScaling.Dynamic.Floor.Variance.Raid25MHeroic = ""
+ItemScaling.Dynamic.Ceiling.Variance.Raid25MHeroic = ""
 ItemScaling.Dynamic.Floor.Variance.Raid40M = ""
 ItemScaling.Dynamic.Ceiling.Variance.Raid40M = ""
 
@@ -295,7 +330,10 @@ ItemScaling.Dynamic.Ceiling.Variance.Raid40M = ""
 # Format: "MapID SkipHigher SkipLower Ceiling Floor" or "MapID Ceiling Floor"
 ItemScaling.Dynamic.PerInstance = ""
 
-# Adopt AutoBalance configuration if present
+# Adopt AutoBalance.LevelScaling.Method and DynamicLevel.Floor/Ceiling offsets
+# for Dungeons, HeroicDungeons, Raids, and HeroicRaids when present.
+# Imported category offsets also apply to their raid sizes or dungeon expansions.
+# ItemScaling.Dynamic.PerInstance takes precedence over AutoBalance map overrides.
 ItemScaling.UseAutoBalanceSettings = 0
 
 ###################################################################################################
@@ -304,35 +342,36 @@ ItemScaling.UseAutoBalanceSettings = 0
 
 #
 #    ItemScaling.Live.Enable
-#        Description: Save new variants during gameplay so the core can load them at the next startup.
+#        Description: Generate and publish new variants in memory during gameplay.
+#                     Durable staging is recovered into permanent tables at startup.
 #                     NOTE: All Live.* settings are loaded at startup and require a server restart to change.
-#        Default:     1 - Enabled (new variants become available after restart)
+#        Default:     1 - Enabled (new variants become available during the current run)
 #                     0 - Disabled (only pre-existing scaled_item_variant entries are used)
 #
 #    ItemScaling.Live.GenerationMode
 #        Description: Generation timing strategy when Live.Enable = 1.
-#                     1 - Save variants during bounded prewarm and on demand
-#                     2 - Save variants on demand (default)
+#                     1 - Bounded prewarm on instance entry plus on-demand generation
+#                     2 - On-demand generation on loot drop (default)
 #        Range:       1 - 2
 #
 #    ItemScaling.Live.ReservedSlots
-#        Description: Retained for compatibility. The core loads persisted prototypes at startup.
+#        Description: Number of reserved item-template slots loaded at startup for live publication.
 #        Default:     4096
-#        Range:       0 - 250000
+#        Range:       1 - 250000
 #
 #    ItemScaling.Live.MaxPendingVariants
-#        Description: Maximum accepted variants per run, including requests awaiting persistence.
+#        Description: Limit on pending live variant requests.
 #        Default:     4096
 #        Range:       1 - 250000
 #
 #    ItemScaling.Live.MaxPublishPerTick
-#        Description: Maximum prewarm attempts (Mode 1) and async cold persistence
-#                     dispatches per world update tick (0 uses default 64 for persistence).
+#        Description: Maximum live variant publications per world update tick.
 #        Default:     64
-#        Range:       0 - 256
+#        Range:       1 - 256
 #
 #    ItemScaling.Live.LootWaitTimeoutMs
-#        Description: Retained for compatibility. Loot uses the original item while awaiting restart.
+#        Description: Maximum time loot can wait for live generation.
+#                     Loot falls back to the original item if generation fails or times out.
 #        Default:     10000
 #        Range:       1000 - 60000
 #
@@ -381,7 +420,8 @@ ItemScaling.BracketStep = 1
 #
 #    ItemScaling.FormulaVersion
 #        Description: Version tag for the scaling curve calculation, preserved in database records.
-#                     Increment when changing PreserveNonZeroStats or formula input data.
+#                     Increment when changing PreserveNonZeroStats, ScaleEquipSpells, or formula inputs
+#                     to give newly calculated variants distinct identities.
 #                     NOTE: Schema-invariant option; changing requires a server restart.
 #        Default:     1
 #        Range:       1 - 255

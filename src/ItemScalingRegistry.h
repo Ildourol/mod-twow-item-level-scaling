@@ -49,6 +49,7 @@ public:
     [[nodiscard]] uint32 FindExistingVariant(ItemPrototype const* baseProto, uint8 targetEffectiveLevel,
         uint16 targetItemLevel, uint8 formulaVersion, uint8 highestRealPlayerLevel, int32 randomPropertyId = 0) const;
     [[nodiscard]] uint32 FindExistingVariantByKey(VariantKey const& key) const;
+    [[nodiscard]] bool GetVariantKey(uint32 entry, VariantKey& outKey) const;
 
 private:
     enum class PersistenceState : uint8
@@ -76,6 +77,7 @@ private:
     mutable std::mutex _registryMutex;
     // Written only during startup, then published through _initialized.
     std::unordered_map<VariantKey, uint32, VariantKeyHash> _keyToEntry;
+    std::unordered_map<uint32, VariantKey> _entryToKey;
     std::unordered_set<uint32> _syntheticEntries;
     std::unordered_map<VariantKey, PersistenceRequest, VariantKeyHash> _persistenceRequests;
     std::deque<VariantKey> _persistenceQueue;

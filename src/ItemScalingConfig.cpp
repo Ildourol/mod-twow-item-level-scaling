@@ -21,6 +21,9 @@
 
 namespace
 {
+    // The upstream heirloom quality has no named constant in Turtle's client schema.
+    constexpr uint32 HeirloomQuality = 7;
+
     std::string_view TrimView(std::string_view sv)
     {
         while (!sv.empty() && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r' || sv.front() == '\n'))
@@ -243,14 +246,51 @@ void ItemScalingConfig::ParseAutoBalanceDynamicOverrides(std::string const& conf
     }
 }
 
-void ItemScalingConfig::Load()
+void ItemScalingConfig::Load(bool reload)
 {
     ++Revision;
 
-    int32 randomMode = sConfig.GetIntDefault("ItemScaling.RandomSuffix.Mode", 1);
-    RandomSuffixMode = (randomMode == 1) ? RandomSuffixScalingMode::Bake : RandomSuffixScalingMode::Skip;
-    PreserveNonZeroStats = sConfig.GetBoolDefault("ItemScaling.PreserveNonZeroStats", true);
-    ScaleEquipSpells = sConfig.GetBoolDefault("ItemScaling.ScaleEquipSpells", true);
+    auto const randomSuffixMode = sConfig.GetIntDefault("ItemScaling.RandomSuffix.Mode", 1) == 1
+        ? RandomSuffixScalingMode::Bake : RandomSuffixScalingMode::Skip;
+    bool const preserveNonZeroStats = sConfig.GetBoolDefault("ItemScaling.PreserveNonZeroStats", true);
+    bool const scaleEquipSpells = sConfig.GetBoolDefault("ItemScaling.ScaleEquipSpells", true);
+    uint8 const formulaVersion = ClampUInt8(sConfig.GetIntDefault("ItemScaling.FormulaVersion", 1), 1, 255);
+
+    bool const liveEnable = sConfig.GetBoolDefault("ItemScaling.Live.Enable", true);
+    uint8 const liveGenerationMode = ClampUInt8(sConfig.GetIntDefault("ItemScaling.Live.GenerationMode", 2), 1, 2);
+    uint32 const liveReservedSlots = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.ReservedSlots", 4096), 1, 250000);
+    uint32 const liveMaxPendingVariants = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPendingVariants", 4096), 1, 250000);
+    uint32 const liveMaxPublishPerTick = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPublishPerTick", 64), 1, 256);
+    uint32 const liveLootWaitTimeoutMs = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.LootWaitTimeoutMs", 10000), 1000, 60000);
+
+    if (reload)
+    {
+        if (formulaVersion != FormulaVersion || preserveNonZeroStats != PreserveNonZeroStats ||
+            scaleEquipSpells != ScaleEquipSpells || randomSuffixMode != RandomSuffixMode)
+        {
+            sLog.outString("[ItemScaling] FormulaVersion, PreserveNonZeroStats, ScaleEquipSpells, and RandomSuffix.Mode require a restart.");
+        }
+
+        if (liveEnable != LiveEnable || liveGenerationMode != LiveGenerationMode ||
+            liveReservedSlots != LiveReservedSlots || liveMaxPendingVariants != LiveMaxPendingVariants ||
+            liveMaxPublishPerTick != LiveMaxPublishPerTick || liveLootWaitTimeoutMs != LiveLootWaitTimeoutMs)
+        {
+            sLog.outString("[ItemScaling] Live.* settings require a restart.");
+        }
+    }
+    else
+    {
+        FormulaVersion = formulaVersion;
+        PreserveNonZeroStats = preserveNonZeroStats;
+        ScaleEquipSpells = scaleEquipSpells;
+        RandomSuffixMode = randomSuffixMode;
+        LiveEnable = liveEnable;
+        LiveGenerationMode = liveGenerationMode;
+        LiveReservedSlots = liveReservedSlots;
+        LiveMaxPendingVariants = liveMaxPendingVariants;
+        LiveMaxPublishPerTick = liveMaxPublishPerTick;
+        LiveLootWaitTimeoutMs = liveLootWaitTimeoutMs;
+    }
 
     Enable = sConfig.GetBoolDefault("ItemScaling.Enable", true);
     ScaleDungeons = sConfig.GetBoolDefault("ItemScaling.ScaleDungeons", true);
@@ -291,6 +331,7 @@ void ItemScalingConfig::Load()
     ScaleEpic = sConfig.GetBoolDefault("ItemScaling.ScaleEpic", sConfig.GetBoolDefault("ItemScaling.Quality.Epic", true));
     ScaleLegendary = sConfig.GetBoolDefault("ItemScaling.ScaleLegendary", sConfig.GetBoolDefault("ItemScaling.Quality.Legendary", true));
     ScaleArtifact = sConfig.GetBoolDefault("ItemScaling.ScaleArtifact", sConfig.GetBoolDefault("ItemScaling.Quality.Artifact", true));
+    ScaleHeirloom = sConfig.GetBoolDefault("ItemScaling.ScaleHeirloom", sConfig.GetBoolDefault("ItemScaling.Quality.Heirloom", false));
 
     std::string reqPolicyStr = ToLower(sConfig.GetStringDefault("ItemScaling.RequiredLevel.Policy", "target"));
     if (reqPolicyStr == "player")
@@ -306,17 +347,27 @@ void ItemScalingConfig::Load()
     DynamicCeilingDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Dungeons", 0));
     DynamicFloorHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicDungeons", 3));
     DynamicCeilingHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicDungeons", 0));
+    DynamicFloorHeroicDungeonsTBC = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicDungeons.TBC", DynamicFloorHeroicDungeons));
+    DynamicCeilingHeroicDungeonsTBC = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicDungeons.TBC", DynamicCeilingHeroicDungeons));
+    DynamicFloorHeroicDungeonsWrath = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicDungeons.Wrath", DynamicFloorHeroicDungeons));
+    DynamicCeilingHeroicDungeonsWrath = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicDungeons.Wrath", DynamicCeilingHeroicDungeons));
 
     DynamicFloorRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raids", 3));
     DynamicCeilingRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raids", 0));
+    DynamicFloorHeroicRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.HeroicRaids", DynamicFloorRaids));
+    DynamicCeilingHeroicRaids = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.HeroicRaids", DynamicCeilingRaids));
     DynamicFloorRaid10M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid10M", DynamicFloorRaids));
     DynamicCeilingRaid10M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid10M", DynamicCeilingRaids));
+    DynamicFloorRaid10MHeroic = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid10MHeroic", DynamicFloorHeroicRaids));
+    DynamicCeilingRaid10MHeroic = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid10MHeroic", DynamicCeilingHeroicRaids));
     DynamicFloorRaid15M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid15M", DynamicFloorRaids));
     DynamicCeilingRaid15M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid15M", DynamicCeilingRaids));
     DynamicFloorRaid20M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid20M", DynamicFloorRaids));
     DynamicCeilingRaid20M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid20M", DynamicCeilingRaids));
     DynamicFloorRaid25M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid25M", DynamicFloorRaids));
     DynamicCeilingRaid25M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid25M", DynamicCeilingRaids));
+    DynamicFloorRaid25MHeroic = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid25MHeroic", DynamicFloorHeroicRaids));
+    DynamicCeilingRaid25MHeroic = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid25MHeroic", DynamicCeilingHeroicRaids));
     DynamicFloorRaid40M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Floor.Raid40M", DynamicFloorRaids));
     DynamicCeilingRaid40M = ClampLevelOffset(sConfig.GetIntDefault("ItemScaling.Dynamic.Ceiling.Raid40M", DynamicCeilingRaids));
 
@@ -328,17 +379,27 @@ void ItemScalingConfig::Load()
     CeilingVarianceDungeons = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Dungeons", ""));
     FloorVarianceHeroicDungeons = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.HeroicDungeons", "-1:20.0, -2:10.0, -3:5.0"));
     CeilingVarianceHeroicDungeons = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons", ""));
+    FloorVarianceHeroicDungeonsTBC = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.HeroicDungeons.TBC", ""));
+    CeilingVarianceHeroicDungeonsTBC = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons.TBC", ""));
+    FloorVarianceHeroicDungeonsWrath = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.HeroicDungeons.Wrath", ""));
+    CeilingVarianceHeroicDungeonsWrath = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.HeroicDungeons.Wrath", ""));
     FloorVarianceRaids = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raids", ""));
     CeilingVarianceRaids = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raids", ""));
+    FloorVarianceHeroicRaids = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.HeroicRaids", ""));
+    CeilingVarianceHeroicRaids = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.HeroicRaids", ""));
 
     FloorVarianceRaid10M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid10M", ""));
     CeilingVarianceRaid10M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid10M", ""));
+    FloorVarianceRaid10MHeroic = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid10MHeroic", ""));
+    CeilingVarianceRaid10MHeroic = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid10MHeroic", ""));
     FloorVarianceRaid15M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid15M", ""));
     CeilingVarianceRaid15M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid15M", ""));
     FloorVarianceRaid20M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid20M", ""));
     CeilingVarianceRaid20M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid20M", ""));
     FloorVarianceRaid25M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid25M", ""));
     CeilingVarianceRaid25M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid25M", ""));
+    FloorVarianceRaid25MHeroic = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid25MHeroic", ""));
+    CeilingVarianceRaid25MHeroic = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid25MHeroic", ""));
     FloorVarianceRaid40M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Floor.Variance.Raid40M", ""));
     CeilingVarianceRaid40M = ParseVarianceWeights(sConfig.GetStringDefault("ItemScaling.Dynamic.Ceiling.Variance.Raid40M", ""));
 
@@ -353,21 +414,56 @@ void ItemScalingConfig::Load()
         else if (abMethod == "dynamic")
             Method = SCALING_METHOD_DYNAMIC;
 
-        DynamicFloorDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", DynamicFloorDungeons));
-        DynamicCeilingDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", DynamicCeilingDungeons));
-        DynamicFloorRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Raids", DynamicFloorRaids));
-        DynamicCeilingRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", DynamicCeilingRaids));
-
-        DynamicFloorRaid10M = DynamicFloorRaids;
-        DynamicCeilingRaid10M = DynamicCeilingRaids;
-        DynamicFloorRaid15M = DynamicFloorRaids;
-        DynamicCeilingRaid15M = DynamicCeilingRaids;
-        DynamicFloorRaid20M = DynamicFloorRaids;
-        DynamicCeilingRaid20M = DynamicCeilingRaids;
-        DynamicFloorRaid25M = DynamicFloorRaids;
-        DynamicCeilingRaid25M = DynamicCeilingRaids;
-        DynamicFloorRaid40M = DynamicFloorRaids;
-        DynamicCeilingRaid40M = DynamicCeilingRaids;
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", "").empty())
+        {
+            DynamicFloorDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", DynamicFloorDungeons));
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", "").empty())
+        {
+            DynamicCeilingDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", DynamicCeilingDungeons));
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.HeroicDungeons", "").empty())
+        {
+            DynamicFloorHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.HeroicDungeons", DynamicFloorHeroicDungeons));
+            DynamicFloorHeroicDungeonsTBC = DynamicFloorHeroicDungeons;
+            DynamicFloorHeroicDungeonsWrath = DynamicFloorHeroicDungeons;
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.HeroicDungeons", "").empty())
+        {
+            DynamicCeilingHeroicDungeons = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.HeroicDungeons", DynamicCeilingHeroicDungeons));
+            DynamicCeilingHeroicDungeonsTBC = DynamicCeilingHeroicDungeons;
+            DynamicCeilingHeroicDungeonsWrath = DynamicCeilingHeroicDungeons;
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Raids", "").empty())
+        {
+            DynamicFloorRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Raids", DynamicFloorRaids));
+            DynamicFloorRaid10M = DynamicFloorRaids;
+            DynamicFloorRaid15M = DynamicFloorRaids;
+            DynamicFloorRaid20M = DynamicFloorRaids;
+            DynamicFloorRaid25M = DynamicFloorRaids;
+            DynamicFloorRaid40M = DynamicFloorRaids;
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", "").empty())
+        {
+            DynamicCeilingRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", DynamicCeilingRaids));
+            DynamicCeilingRaid10M = DynamicCeilingRaids;
+            DynamicCeilingRaid15M = DynamicCeilingRaids;
+            DynamicCeilingRaid20M = DynamicCeilingRaids;
+            DynamicCeilingRaid25M = DynamicCeilingRaids;
+            DynamicCeilingRaid40M = DynamicCeilingRaids;
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.HeroicRaids", "").empty())
+        {
+            DynamicFloorHeroicRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.HeroicRaids", DynamicFloorHeroicRaids));
+            DynamicFloorRaid10MHeroic = DynamicFloorHeroicRaids;
+            DynamicFloorRaid25MHeroic = DynamicFloorHeroicRaids;
+        }
+        if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.HeroicRaids", "").empty())
+        {
+            DynamicCeilingHeroicRaids = ClampLevelOffset(sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.HeroicRaids", DynamicCeilingHeroicRaids));
+            DynamicCeilingRaid10MHeroic = DynamicCeilingHeroicRaids;
+            DynamicCeilingRaid25MHeroic = DynamicCeilingHeroicRaids;
+        }
 
         std::string abPerInstance = sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.PerInstance", "");
         if (abPerInstance.empty())
@@ -380,53 +476,47 @@ void ItemScalingConfig::Load()
     if (!perInstanceConfig.empty())
         ParseItemScalingDynamicOverrides(perInstanceConfig);
 
-    std::string syntheticStartRaw = sConfig.GetStringDefault("ItemScaling.SyntheticEntry.Start",
-        sConfig.GetStringDefault("ItemScaling.SyntheticEntryStart", "auto").c_str());
-    std::string syntheticStartLower = ToLower(std::string(TrimView(syntheticStartRaw)));
-    if (syntheticStartLower == "auto" || syntheticStartLower == "0")
+    if (!reload)
     {
-        AutoSyntheticEntry = true;
-        SyntheticEntryStart = 0;
-    }
-    else
-    {
-        AutoSyntheticEntry = false;
-        uint32 parsedStart = 0;
-        if (ParseStrictUInt32(syntheticStartLower, parsedStart) && parsedStart > 0)
+        std::string syntheticStartRaw = sConfig.GetStringDefault("ItemScaling.SyntheticEntry.Start",
+            sConfig.GetStringDefault("ItemScaling.SyntheticEntryStart", "auto").c_str());
+        std::string syntheticStartLower = ToLower(std::string(TrimView(syntheticStartRaw)));
+        if (syntheticStartLower == "auto" || syntheticStartLower == "0")
         {
-            SyntheticEntryStart = parsedStart;
+            AutoSyntheticEntry = true;
+            SyntheticEntryStart = 0;
         }
         else
         {
-            sLog.outError("[ItemScaling] Invalid ItemScaling.SyntheticEntry.Start '%s'; falling back to 100000.",
-                syntheticStartRaw.c_str());
-            SyntheticEntryStart = 100000;
+            AutoSyntheticEntry = false;
+            uint32 parsedStart = 0;
+            if (ParseStrictUInt32(syntheticStartLower, parsedStart) && parsedStart > 0)
+            {
+                SyntheticEntryStart = parsedStart;
+            }
+            else
+            {
+                sLog.outError("[ItemScaling] Invalid ItemScaling.SyntheticEntry.Start '%s'; falling back to 100000.",
+                    syntheticStartRaw.c_str());
+                SyntheticEntryStart = 100000;
+            }
+        }
+
+        SyntheticEntryAutoOffset = ClampUInt32(
+            sConfig.GetIntDefault("ItemScaling.SyntheticEntry.AutoOffset",
+                sConfig.GetIntDefault("ItemScaling.SyntheticEntryAutoOffset", 1000)),
+            1, 1000000);
+        SyntheticEntryMaximum = ClampUInt32(
+            sConfig.GetIntDefault("ItemScaling.SyntheticEntry.Maximum",
+                sConfig.GetIntDefault("ItemScaling.SyntheticEntryMaximum", 2000000)),
+            60000, 10000000);
+
+        if (!AutoSyntheticEntry && SyntheticEntryStart > SyntheticEntryMaximum)
+        {
+            sLog.outError("[ItemScaling] ItemScaling.SyntheticEntry.Start (%u) exceeds ItemScaling.SyntheticEntry.Maximum (%u).",
+                SyntheticEntryStart, SyntheticEntryMaximum);
         }
     }
-
-    SyntheticEntryAutoOffset = ClampUInt32(
-        sConfig.GetIntDefault("ItemScaling.SyntheticEntry.AutoOffset",
-            sConfig.GetIntDefault("ItemScaling.SyntheticEntryAutoOffset", 1000)),
-        1, 1000000);
-    SyntheticEntryMaximum = ClampUInt32(
-        sConfig.GetIntDefault("ItemScaling.SyntheticEntry.Maximum",
-            sConfig.GetIntDefault("ItemScaling.SyntheticEntryMaximum", 2000000)),
-        60000, 10000000);
-
-    if (!AutoSyntheticEntry && SyntheticEntryStart > SyntheticEntryMaximum)
-    {
-        sLog.outError("[ItemScaling] ItemScaling.SyntheticEntry.Start (%u) exceeds ItemScaling.SyntheticEntry.Maximum (%u).",
-            SyntheticEntryStart, SyntheticEntryMaximum);
-    }
-
-    FormulaVersion = ClampUInt8(sConfig.GetIntDefault("ItemScaling.FormulaVersion", 1), 1, 255);
-
-    LiveEnable = sConfig.GetBoolDefault("ItemScaling.Live.Enable", true);
-    LiveGenerationMode = ClampUInt8(sConfig.GetIntDefault("ItemScaling.Live.GenerationMode", 2), 1, 2);
-    LiveReservedSlots = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.ReservedSlots", 4096), 0, 250000);
-    LiveMaxPendingVariants = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPendingVariants", 4096), 1, 250000);
-    LiveMaxPublishPerTick = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.MaxPublishPerTick", 64), 0, 256);
-    LiveLootWaitTimeoutMs = ClampUInt32(sConfig.GetIntDefault("ItemScaling.Live.LootWaitTimeoutMs", 10000), 1000, 60000);
 
     BracketStep = ClampUInt8(sConfig.GetIntDefault("ItemScaling.BracketStep", 1), 1, 80);
 
@@ -460,6 +550,12 @@ void ItemScalingConfig::Load()
     Announce = sConfig.GetBoolDefault("ItemScaling.Announce", true);
 }
 
+uint8 ItemScalingConfig::GetGeneratorRevision() const
+{
+    // Both equip-spell settings use Turtle's persisted revision-2 identity.
+    return ITEM_SCALING_GENERATOR_REVISION;
+}
+
 bool ItemScalingConfig::IsQualityEnabled(uint32 quality) const
 {
     switch (quality)
@@ -471,6 +567,7 @@ bool ItemScalingConfig::IsQualityEnabled(uint32 quality) const
         case ITEM_QUALITY_EPIC:      return ScaleEpic;
         case ITEM_QUALITY_LEGENDARY: return ScaleLegendary;
         case ITEM_QUALITY_ARTIFACT:  return ScaleArtifact;
+        case HeirloomQuality:        return ScaleHeirloom;
         default:                     return false;
     }
 }
@@ -485,7 +582,7 @@ bool ItemScalingConfig::IsItemExcluded(uint32 itemId) const
     return ExcludedItemIds.find(itemId) != ExcludedItemIds.end();
 }
 
-uint8 ItemScalingConfig::GetDynamicFloor(bool isRaid, bool /*isHeroic*/, uint32 /*expansion*/, uint32 maxPlayers, uint32 mapId) const
+uint8 ItemScalingConfig::GetDynamicFloor(bool isRaid, bool isHeroic, uint32 expansion, uint32 maxPlayers, uint32 mapId) const
 {
     if (mapId > 0)
     {
@@ -496,18 +593,32 @@ uint8 ItemScalingConfig::GetDynamicFloor(bool isRaid, bool /*isHeroic*/, uint32 
 
     if (isRaid)
     {
-        if (maxPlayers <= 10) return DynamicFloorRaid10M;
-        if (maxPlayers <= 15) return DynamicFloorRaid15M;
-        if (maxPlayers <= 20) return DynamicFloorRaid20M;
-        if (maxPlayers <= 25) return DynamicFloorRaid25M;
+        if (isHeroic)
+        {
+            if (maxPlayers > 0 && maxPlayers <= 10) return DynamicFloorRaid10MHeroic;
+            if (maxPlayers > 0 && maxPlayers <= 25) return DynamicFloorRaid25MHeroic;
+            return DynamicFloorHeroicRaids;
+        }
+
+        if (maxPlayers > 0 && maxPlayers <= 10) return DynamicFloorRaid10M;
+        if (maxPlayers > 0 && maxPlayers <= 15) return DynamicFloorRaid15M;
+        if (maxPlayers > 0 && maxPlayers <= 20) return DynamicFloorRaid20M;
+        if (maxPlayers > 0 && maxPlayers <= 25) return DynamicFloorRaid25M;
         if (maxPlayers > 25)  return DynamicFloorRaid40M;
         return DynamicFloorRaids;
+    }
+
+    if (isHeroic)
+    {
+        if (expansion == 1) return DynamicFloorHeroicDungeonsTBC;
+        if (expansion == 2) return DynamicFloorHeroicDungeonsWrath;
+        return DynamicFloorHeroicDungeons;
     }
 
     return DynamicFloorDungeons;
 }
 
-uint8 ItemScalingConfig::GetDynamicCeiling(bool isRaid, bool /*isHeroic*/, uint32 /*expansion*/, uint32 maxPlayers, uint32 mapId) const
+uint8 ItemScalingConfig::GetDynamicCeiling(bool isRaid, bool isHeroic, uint32 expansion, uint32 maxPlayers, uint32 mapId) const
 {
     if (mapId > 0)
     {
@@ -518,12 +629,26 @@ uint8 ItemScalingConfig::GetDynamicCeiling(bool isRaid, bool /*isHeroic*/, uint3
 
     if (isRaid)
     {
-        if (maxPlayers <= 10) return DynamicCeilingRaid10M;
-        if (maxPlayers <= 15) return DynamicCeilingRaid15M;
-        if (maxPlayers <= 20) return DynamicCeilingRaid20M;
-        if (maxPlayers <= 25) return DynamicCeilingRaid25M;
+        if (isHeroic)
+        {
+            if (maxPlayers > 0 && maxPlayers <= 10) return DynamicCeilingRaid10MHeroic;
+            if (maxPlayers > 0 && maxPlayers <= 25) return DynamicCeilingRaid25MHeroic;
+            return DynamicCeilingHeroicRaids;
+        }
+
+        if (maxPlayers > 0 && maxPlayers <= 10) return DynamicCeilingRaid10M;
+        if (maxPlayers > 0 && maxPlayers <= 15) return DynamicCeilingRaid15M;
+        if (maxPlayers > 0 && maxPlayers <= 20) return DynamicCeilingRaid20M;
+        if (maxPlayers > 0 && maxPlayers <= 25) return DynamicCeilingRaid25M;
         if (maxPlayers > 25)  return DynamicCeilingRaid40M;
         return DynamicCeilingRaids;
+    }
+
+    if (isHeroic)
+    {
+        if (expansion == 1) return DynamicCeilingHeroicDungeonsTBC;
+        if (expansion == 2) return DynamicCeilingHeroicDungeonsWrath;
+        return DynamicCeilingHeroicDungeons;
     }
 
     return DynamicCeilingDungeons;
@@ -543,30 +668,70 @@ uint8 ItemScalingConfig::GetDynamicCeiling(Map const* map) const
     return GetDynamicCeiling(map->IsRaid(), false, 0, maxP, map->GetId());
 }
 
-VarianceWeights ItemScalingConfig::GetDynamicFloorVarianceWeights(bool isRaid, bool /*isHeroic*/, uint32 /*expansion*/, uint32 maxPlayers, uint32 /*mapId*/) const
+VarianceWeights ItemScalingConfig::GetDynamicFloorVarianceWeights(bool isRaid, bool isHeroic, uint32 expansion, uint32 maxPlayers, uint32 /*mapId*/) const
 {
     if (isRaid)
     {
-        if (maxPlayers <= 10 && FloorVarianceRaid10M.HasAny()) return FloorVarianceRaid10M;
-        if (maxPlayers <= 15 && FloorVarianceRaid15M.HasAny()) return FloorVarianceRaid15M;
-        if (maxPlayers <= 20 && FloorVarianceRaid20M.HasAny()) return FloorVarianceRaid20M;
-        if (maxPlayers <= 25 && FloorVarianceRaid25M.HasAny()) return FloorVarianceRaid25M;
+        if (isHeroic)
+        {
+            if (maxPlayers > 0 && maxPlayers <= 10 && FloorVarianceRaid10MHeroic.HasAny())
+                return FloorVarianceRaid10MHeroic;
+            if (maxPlayers > 0 && maxPlayers <= 25 && FloorVarianceRaid25MHeroic.HasAny())
+                return FloorVarianceRaid25MHeroic;
+            if (FloorVarianceHeroicRaids.HasAny())
+                return FloorVarianceHeroicRaids;
+            return FloorVarianceRaids;
+        }
+
+        if (maxPlayers > 0 && maxPlayers <= 10 && FloorVarianceRaid10M.HasAny()) return FloorVarianceRaid10M;
+        if (maxPlayers > 0 && maxPlayers <= 15 && FloorVarianceRaid15M.HasAny()) return FloorVarianceRaid15M;
+        if (maxPlayers > 0 && maxPlayers <= 20 && FloorVarianceRaid20M.HasAny()) return FloorVarianceRaid20M;
+        if (maxPlayers > 0 && maxPlayers <= 25 && FloorVarianceRaid25M.HasAny()) return FloorVarianceRaid25M;
         if (maxPlayers > 25 && FloorVarianceRaid40M.HasAny())  return FloorVarianceRaid40M;
-        if (FloorVarianceRaids.HasAny()) return FloorVarianceRaids;
+        return FloorVarianceRaids;
+    }
+    if (isHeroic)
+    {
+        if (expansion == 1 && FloorVarianceHeroicDungeonsTBC.HasAny())
+            return FloorVarianceHeroicDungeonsTBC;
+        if (expansion == 2 && FloorVarianceHeroicDungeonsWrath.HasAny())
+            return FloorVarianceHeroicDungeonsWrath;
+        if (FloorVarianceHeroicDungeons.HasAny())
+            return FloorVarianceHeroicDungeons;
     }
     return FloorVarianceDungeons;
 }
 
-VarianceWeights ItemScalingConfig::GetDynamicCeilingVarianceWeights(bool isRaid, bool /*isHeroic*/, uint32 /*expansion*/, uint32 maxPlayers, uint32 /*mapId*/) const
+VarianceWeights ItemScalingConfig::GetDynamicCeilingVarianceWeights(bool isRaid, bool isHeroic, uint32 expansion, uint32 maxPlayers, uint32 /*mapId*/) const
 {
     if (isRaid)
     {
-        if (maxPlayers <= 10 && CeilingVarianceRaid10M.HasAny()) return CeilingVarianceRaid10M;
-        if (maxPlayers <= 15 && CeilingVarianceRaid15M.HasAny()) return CeilingVarianceRaid15M;
-        if (maxPlayers <= 20 && CeilingVarianceRaid20M.HasAny()) return CeilingVarianceRaid20M;
-        if (maxPlayers <= 25 && CeilingVarianceRaid25M.HasAny()) return CeilingVarianceRaid25M;
+        if (isHeroic)
+        {
+            if (maxPlayers > 0 && maxPlayers <= 10 && CeilingVarianceRaid10MHeroic.HasAny())
+                return CeilingVarianceRaid10MHeroic;
+            if (maxPlayers > 0 && maxPlayers <= 25 && CeilingVarianceRaid25MHeroic.HasAny())
+                return CeilingVarianceRaid25MHeroic;
+            if (CeilingVarianceHeroicRaids.HasAny())
+                return CeilingVarianceHeroicRaids;
+            return CeilingVarianceRaids;
+        }
+
+        if (maxPlayers > 0 && maxPlayers <= 10 && CeilingVarianceRaid10M.HasAny()) return CeilingVarianceRaid10M;
+        if (maxPlayers > 0 && maxPlayers <= 15 && CeilingVarianceRaid15M.HasAny()) return CeilingVarianceRaid15M;
+        if (maxPlayers > 0 && maxPlayers <= 20 && CeilingVarianceRaid20M.HasAny()) return CeilingVarianceRaid20M;
+        if (maxPlayers > 0 && maxPlayers <= 25 && CeilingVarianceRaid25M.HasAny()) return CeilingVarianceRaid25M;
         if (maxPlayers > 25 && CeilingVarianceRaid40M.HasAny())  return CeilingVarianceRaid40M;
-        if (CeilingVarianceRaids.HasAny()) return CeilingVarianceRaids;
+        return CeilingVarianceRaids;
+    }
+    if (isHeroic)
+    {
+        if (expansion == 1 && CeilingVarianceHeroicDungeonsTBC.HasAny())
+            return CeilingVarianceHeroicDungeonsTBC;
+        if (expansion == 2 && CeilingVarianceHeroicDungeonsWrath.HasAny())
+            return CeilingVarianceHeroicDungeonsWrath;
+        if (CeilingVarianceHeroicDungeons.HasAny())
+            return CeilingVarianceHeroicDungeons;
     }
     return CeilingVarianceDungeons;
 }
@@ -591,9 +756,11 @@ std::string ItemScalingConfig::GetInstanceCategoryDescription(Map const* map) co
     uint32 maxP = ResolveMapMaxPlayers(map);
     if (map->IsRaid())
     {
-        if (maxP <= 10) return "10-Player Raid";
-        if (maxP <= 20) return "20-Player Raid";
-        if (maxP <= 40) return "40-Player Raid";
+        if (maxP > 0 && maxP <= 10) return "10-Player Raid";
+        if (maxP > 0 && maxP <= 15) return "15-Player Raid";
+        if (maxP > 0 && maxP <= 20) return "20-Player Raid";
+        if (maxP > 0 && maxP <= 25) return "25-Player Raid";
+        if (maxP > 25 && maxP <= 40) return "40-Player Raid";
         return "Raid";
     }
     return "5-Player Dungeon";
