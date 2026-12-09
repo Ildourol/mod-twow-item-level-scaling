@@ -270,6 +270,11 @@ namespace ItemScalingFormula
             }
         }
 
+        if (proto->RandomProperty != 0 && sItemScalingConfig->RandomSuffixMode == RandomSuffixScalingMode::Bake)
+        {
+            return true;
+        }
+
         return false;
     }
 
