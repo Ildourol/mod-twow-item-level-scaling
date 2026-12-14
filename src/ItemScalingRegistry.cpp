@@ -11,6 +11,7 @@
 #include "ItemScalingIdentity.h"
 #include "ItemScalingLive.h"
 #include "ItemScalingSnapshot.h"
+#include "ItemScalingTransaction.h"
 #include "Database/DatabaseEnv.h"
 #include "Database/QueryResult.h"
 #include "Log.h"
@@ -18,6 +19,9 @@
 #include "World.h"
 #include <cstddef>
 #include <functional>
+#include <locale>
+#include <memory>
+#include <sstream>
 #include <set>
 #include <string>
 #include <unordered_map>
@@ -95,7 +99,7 @@ void ItemScalingRegistry::EnsureSchema()
         ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
     );
 
-    QueryResult* columns = WorldDatabase.Query(
+    auto columns = WorldDatabase.Query(
         "SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() "
         "AND TABLE_NAME='scaled_item_variant'");
     if (columns)
@@ -106,7 +110,6 @@ void ItemScalingRegistry::EnsureSchema()
             Field* fields = columns->Fetch();
             present.emplace(fields[0].GetCppString(), fields[1].GetCppString());
         } while (columns->NextRow());
-        delete columns;
 
         struct Migration
         {
@@ -137,14 +140,13 @@ void ItemScalingRegistry::EnsureSchema()
         }
     }
 
-    QueryResult* uk = WorldDatabase.Query(
+    auto uk = WorldDatabase.Query(
         "SELECT COUNT(*),COALESCE(SUM(COLUMN_NAME='random_property_id'),0) FROM information_schema.STATISTICS "
         "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='scaled_item_variant' AND INDEX_NAME='uk_variant_key'");
     if (uk)
     {
         uint64 totalIdx = uk->Fetch()[0].GetUInt64();
         uint64 randPropIdx = uk->Fetch()[1].GetUInt64();
-        delete uk;
 
         if (randPropIdx == 0)
         {
@@ -188,7 +190,7 @@ bool ItemScalingRegistry::ValidateSchema()
         {"created_at", {"timestamp", false, false}}
     };
 
-    QueryResult* columns = WorldDatabase.Query(
+    auto columns = WorldDatabase.Query(
         "SELECT COLUMN_NAME,DATA_TYPE,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='scaled_item_variant'");
     if (columns)
@@ -213,12 +215,10 @@ bool ItemScalingRegistry::ValidateSchema()
                 isNullable != type.nullable)
             {
                 sLog.outError("[ItemScaling] Incompatible column scaled_item_variant.%s", colName.c_str());
-                delete columns;
                 return false;
             }
             expected.erase(it);
         } while (columns->NextRow());
-        delete columns;
     }
 
     if (!expected.empty())
@@ -227,7 +227,7 @@ bool ItemScalingRegistry::ValidateSchema()
         return false;
     }
 
-    QueryResult* index = WorldDatabase.Query(
+    auto index = WorldDatabase.Query(
         "SELECT COLUMN_NAME,NON_UNIQUE FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() "
         "AND TABLE_NAME='scaled_item_variant' AND INDEX_NAME='uk_variant_key' ORDER BY SEQ_IN_INDEX");
     std::vector<std::string> indexColumns;
@@ -238,12 +238,10 @@ bool ItemScalingRegistry::ValidateSchema()
             Field* f = index->Fetch();
             if (f[1].GetUInt8() != 0)
             {
-                delete index;
                 return false;
             }
             indexColumns.push_back(f[0].GetCppString());
         } while (index->NextRow());
-        delete index;
     }
 
     std::vector<std::string> const keyColumns = {"base_entry", "target_effective_level", "target_item_level",
@@ -254,18 +252,16 @@ bool ItemScalingRegistry::ValidateSchema()
         return false;
     }
 
-    QueryResult* primary = WorldDatabase.Query(
+    auto primary = WorldDatabase.Query(
         "SELECT COLUMN_NAME FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() "
         "AND TABLE_NAME='scaled_item_variant' AND INDEX_NAME='PRIMARY' ORDER BY SEQ_IN_INDEX");
     if (!primary || primary->GetRowCount() != 1 || primary->Fetch()[0].GetCppString() != "variant_entry")
     {
         sLog.outError("[ItemScaling] Invalid committed variant primary key.");
-        if (primary) delete primary;
         return false;
     }
-    delete primary;
 
-    QueryResult* engines = WorldDatabase.Query(
+    auto engines = WorldDatabase.Query(
         "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
         "AND TABLE_NAME IN ('item_template','scaled_item_variant')");
     if (!engines)
@@ -296,7 +292,6 @@ bool ItemScalingRegistry::ValidateSchema()
             variantEngine = engineName;
         }
     } while (engines->NextRow());
-    delete engines;
 
     if (!hasItemTemplate || !hasVariant)
     {
@@ -311,12 +306,11 @@ bool ItemScalingRegistry::ValidateSchema()
             itemTemplateEngine.c_str());
         WorldDatabase.DirectExecute("ALTER TABLE item_template ENGINE=InnoDB ROW_FORMAT=DYNAMIC");
 
-        QueryResult* verifyEngine = WorldDatabase.Query(
+        auto verifyEngine = WorldDatabase.Query(
             "SELECT ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='item_template'");
         if (verifyEngine)
         {
             itemTemplateEngine = verifyEngine->Fetch()[0].GetCppString();
-            delete verifyEngine;
         }
 
         if (itemTemplateEngine == "InnoDB")
@@ -343,7 +337,7 @@ bool ItemScalingRegistry::ValidateSchema()
 
 bool ItemScalingRegistry::ResolveSyntheticEntryRange()
 {
-    QueryResult* result = WorldDatabase.Query(
+    auto result = WorldDatabase.Query(
         "SELECT GREATEST(COALESCE((SELECT MAX(entry) FROM item_template),0),"
         "COALESCE((SELECT MAX(entry) FROM mod_item_level_scaling_slot),0)),"
         "COALESCE((SELECT MAX(variant_entry) FROM scaled_item_variant),0)");
@@ -354,7 +348,6 @@ bool ItemScalingRegistry::ResolveSyntheticEntryRange()
 
     uint64 highestItem = result->Fetch()[0].GetUInt64();
     uint64 highestVariant = result->Fetch()[1].GetUInt64();
-    delete result;
 
     _nextSyntheticEntry = ItemScalingSafety::AllocationStart(highestItem, highestVariant,
         sItemScalingConfig->AutoSyntheticEntry, sItemScalingConfig->SyntheticEntryStart,
@@ -416,14 +409,13 @@ void ItemScalingRegistry::OnLoadCustomDatabaseTable()
         sItemScalingConfig->FormulaVersion, genRev,
         sItemScalingConfig->MinLevel, sItemScalingConfig->MaxLevel, sItemScalingConfig->BracketStep);
 
-    QueryResult* family = WorldDatabase.PQuery(
+    auto family = WorldDatabase.PQuery(
         "SELECT COUNT(*) FROM scaled_item_variant WHERE generator_revision=%u AND formula_version=%u "
         "AND preserve_nonzero_stats<>%u", uint32(genRev),
         uint32(sItemScalingConfig->FormulaVersion), uint32(sItemScalingConfig->PreserveNonZeroStats));
     if (family)
     {
         _familyCompatible = family->Fetch()[0].GetUInt64() == 0;
-        delete family;
 
         if (!_familyCompatible)
         {
@@ -460,20 +452,18 @@ void ItemScalingRegistry::Initialize()
         return;
     }
 
-    QueryResult* count = WorldDatabase.Query("SELECT COUNT(*) FROM scaled_item_variant");
+    auto count = WorldDatabase.Query("SELECT COUNT(*) FROM scaled_item_variant");
     if (!count)
     {
         return;
     }
     uint64 totalExpected = count->Fetch()[0].GetUInt64();
-    delete count;
 
     std::string query = "SELECT variant_entry," + KeyColumns + "," + IdentityColumns + ",preserve_nonzero_stats FROM scaled_item_variant";
-    QueryResult* result = WorldDatabase.Query(query.c_str());
+    auto result = WorldDatabase.Query(query.c_str());
     if ((!result && totalExpected != 0) || (result && totalExpected != result->GetRowCount()))
     {
         sLog.outError("[ItemScaling] Could not read complete committed registry; scaling disabled.");
-        delete result;
         return;
     }
 
@@ -550,7 +540,7 @@ void ItemScalingRegistry::Initialize()
                 ++inactiveFamily;
             }
         } while (result->NextRow());
-        delete result;
+        result.reset();
     }
 
     {
@@ -765,27 +755,22 @@ void ItemScalingRegistry::DrainPersistenceQueue(uint32 maxCount, bool allowDurin
         std::string itemSql = ItemScalingSnapshot::Insert(scaledProto, "item_template");
         ItemScalingIdentity id = ItemScalingIdentity::Capture(base);
 
-        // Use a constant non-zero serialId so cold persistence transactions execute sequentially on one DB worker.
-        if (!WorldDatabase.BeginTransaction(1))
+        if (!WorldDatabase)
         {
             markFailed();
             continue;
         }
 
-        if (!WorldDatabase.Execute(itemSql.c_str()) || !WorldDatabase.PExecute(
-            "INSERT INTO scaled_item_variant (variant_entry, base_entry, target_effective_level, target_item_level, "
+        std::ostringstream mappingSql;
+        mappingSql.imbue(std::locale::classic());
+        mappingSql << "INSERT INTO scaled_item_variant (variant_entry, base_entry, target_effective_level, target_item_level, "
             "formula_version, generator_revision, required_level, random_property_id, base_class, base_subclass, "
             "base_sound_override_subclass, base_material, base_displayid, base_inventory_type, base_sheath, preserve_nonzero_stats) "
-            "VALUES (%u, %u, %u, %u, %u, %u, %u, %d, %u, %u, %d, %d, %u, %u, %u, %u)",
-            newEntry, base.ItemId, key.targetEffectiveLevel, key.targetItemLevel,
-            key.formulaVersion, key.generatorRevision, key.requiredLevel, key.randomPropertyId,
-            id.itemClass, id.subClass, -1, id.material, id.displayId,
-            id.inventoryType, id.sheath, uint32(sItemScalingConfig->PreserveNonZeroStats)))
-        {
-            WorldDatabase.RollbackTransaction();
-            markFailed();
-            continue;
-        }
+            "VALUES (" << newEntry << ',' << base.ItemId << ',' << uint32(key.targetEffectiveLevel) << ','
+            << key.targetItemLevel << ',' << uint32(key.formulaVersion) << ',' << uint32(key.generatorRevision) << ','
+            << uint32(key.requiredLevel) << ',' << key.randomPropertyId << ',' << uint32(id.itemClass) << ','
+            << uint32(id.subClass) << ",-1," << id.material << ',' << id.displayId << ','
+            << uint32(id.inventoryType) << ',' << uint32(id.sheath) << ',' << uint32(sItemScalingConfig->PreserveNonZeroStats) << ')';
 
         std::function<void(bool)> callback = [this, key, newEntry, baseEntry = base.ItemId,
             targetLv = key.targetEffectiveLevel, targetIlvl = key.targetItemLevel,
@@ -808,16 +793,15 @@ void ItemScalingRegistry::DrainPersistenceQueue(uint32 maxCount, bool allowDurin
 
             if (success)
                 sLog.outString("[ItemScaling] Saved variant %u for '%s' (Base %u) for next startup. Target Lv %u (Ilvl %u, ReqLv %u).",
-                    newEntry, itemName.c_str(), baseEntry, targetLv, targetIlvl, reqLv);
+                    newEntry, itemName, baseEntry, targetLv, targetIlvl, reqLv);
             else
                 sLog.outError("[ItemScaling] Failed to persist variant %u for base %u.", newEntry, baseEntry);
         };
 
-        if (!WorldDatabase.CommitTransaction(&callback))
-        {
-            WorldDatabase.RollbackTransaction();
-            markFailed();
-        }
+        auto transaction = std::make_unique<ItemScalingTransaction>(1, std::move(callback));
+        transaction->AddStatement(itemSql);
+        transaction->AddStatement(mappingSql.str());
+        WorldDatabase.AddToSerialDelayQueue(transaction.release());
     }
 }
 
@@ -908,7 +892,7 @@ uint32 ItemScalingRegistry::FindOrRequestVariant(ItemPrototype const* baseProto,
     else if (sItemScalingConfig->Debug)
     {
         sLog.outString("[ItemScaling] FindOrRequestVariant rejected item %u '%s': family=%d live=%d validKey=%d canCapture=%d",
-            baseProto->ItemId, baseProto->Name1.c_str(), int(_familyCompatible), int(sItemScalingConfig->LiveEnable),
+            baseProto->ItemId, baseProto->Name1, int(_familyCompatible), int(sItemScalingConfig->LiveEnable),
             int(ValidKey(key)), int(ItemScalingIdentity::CanCapture(*baseProto)));
     }
 

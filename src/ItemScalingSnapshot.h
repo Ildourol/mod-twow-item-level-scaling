@@ -33,7 +33,7 @@ namespace ItemScalingSnapshot
         return result + " USING utf8mb4)";
     }
 
-    // Serialize the complete, normalized RAM ItemPrototype into MySQL INSERT for Turtle WoW's 130 item_template columns.
+    // Serialize the complete, normalized RAM ItemPrototype into MySQL INSERT for VMaNGOS item_template columns.
     inline std::string Insert(ItemPrototype const& item, std::string const& table)
     {
         std::ostringstream columns;
@@ -56,8 +56,8 @@ namespace ItemScalingSnapshot
         field("entry", item.ItemId);
         field("class", item.Class);
         field("subclass", item.SubClass);
-        field("name", Text(item.Name1));
-        field("description", Text(item.Description));
+        field("name", Text(item.Name1 ? item.Name1 : ""));
+        field("description", Text(item.Description ? item.Description : ""));
         field("display_id", item.DisplayInfoID);
         field("quality", item.Quality);
         field("flags", item.Flags);
@@ -142,7 +142,6 @@ namespace ItemScalingSnapshot
         field("wrapped_gift", item.WrappedGift);
         field("extra_flags", item.ExtraFlags);
         field("other_team_entry", item.OtherTeamEntry);
-        field("script_name", "''");
 
         return "INSERT INTO " + table + " (" + columns.str() + ") VALUES (" + values.str() + ")";
     }

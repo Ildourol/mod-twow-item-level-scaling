@@ -17,6 +17,25 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <memory>
+#include <mutex>
+#include <unordered_map>
+
+char* StoreItemScalingText(std::string const& text)
+{
+    // Prototypes are copied into queued jobs and published slots. Keep stable,
+    // deduplicated buffers so those shallow copies can share the same text.
+    static std::mutex mutex;
+    static std::unordered_map<std::string, std::unique_ptr<char[]>> strings;
+    std::lock_guard<std::mutex> lock(mutex);
+    auto& buffer = strings[text];
+    if (!buffer)
+    {
+        buffer = std::make_unique<char[]>(text.size() + 1);
+        std::copy_n(text.c_str(), text.size() + 1, buffer.get());
+    }
+    return buffer.get();
+}
 
 namespace ItemScalingFormula
 {
@@ -519,12 +538,6 @@ namespace ItemScalingFormula
             return false;
         }
 
-        char const* suffixName = propEntry->nameSuffix[0];
-        if (suffixName && suffixName[0])
-        {
-            baked.Name1 = baseProto->Name1 + " " + suffixName;
-        }
-
         auto accumulate = [](int32& current, int64 amount, bool /*resistance*/)
         {
             int64 sum = int64(current) + amount;
@@ -828,6 +841,12 @@ namespace ItemScalingFormula
                     }
                 }
             }
+        }
+
+        char const* suffixName = propEntry->nameSuffix[0];
+        if (suffixName && suffixName[0])
+        {
+            baked.Name1 = StoreItemScalingText(std::string(baseProto->Name1) + " " + suffixName);
         }
 
         baked.RandomProperty = 0;

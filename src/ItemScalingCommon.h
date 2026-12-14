@@ -11,6 +11,10 @@
 #include <functional>
 #include <tuple>
 #include <cstdint>
+#include <string>
+
+// ItemPrototype copies borrow these strings for the lifetime of the module.
+char* StoreItemScalingText(std::string const& text);
 
 enum ItemScalingMethod : uint8
 {

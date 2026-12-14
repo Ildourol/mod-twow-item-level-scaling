@@ -13,10 +13,9 @@
 #include "ItemScalingLive.h"
 #include "Chat/Chat.h"
 #include "ObjectMgr.h"
-#include "Opcodes.h"
+#include "Packets/Item.h"
 #include "Player.h"
 #include "ScriptObjects.h"
-#include "WorldPacket.h"
 #include "WorldSession.h"
 #include <algorithm>
 #include <cstdlib>
@@ -274,7 +273,7 @@ namespace
 
             auto const* config = sItemScalingConfig;
             handler->PSendSysMessage("|cff3399ff[ItemScaling Preview]|r Item %u '%s' (Quality %u, Type %u/%u)",
-                baseEntry, proto->Name1.c_str(), proto->Quality, proto->Class, proto->SubClass);
+                baseEntry, proto->Name1, proto->Quality, proto->Class, proto->SubClass);
             if (!config->Enable)
                 handler->SendSysMessage("|cffff8000[Policy]|r Item scaling is disabled.");
             if (!config->IsQualityEnabled(proto->Quality))
@@ -298,8 +297,8 @@ namespace
 
             if (!config->ScaleUniqueItems && (proto->MaxCount != 0 || (proto->Flags & ITEM_FLAG_UNIQUE_EQUIPPED)))
                 handler->SendSysMessage("|cffff8000[Policy]|r Unique or limited-count items are preserved natively.");
-            if (proto->StartQuest != 0 || proto->ScriptId != 0)
-                handler->SendSysMessage("|cffff8000[Policy]|r Quest-starting or scripted items are preserved natively.");
+            if (proto->StartQuest != 0)
+                handler->SendSysMessage("|cffff8000[Policy]|r Quest-starting items are preserved natively.");
 
             uint8 const nativeLevel = ItemScalingFormula::GetNativeReferenceLevel(proto);
             if (config->PreserveNativeLoot && ItemScalingFormula::IsNativeTargetMatch(proto, targetLevel, targetLevel))
@@ -353,8 +352,8 @@ namespace
                 WorldSession* session = handler->GetSession();
                 if (session && !session->IsHeadless() && session->GetPlayer() && session->GetPlayer()->IsInWorld())
                 {
-                    WorldPacket query(CMSG_ITEM_QUERY_SINGLE, sizeof(uint32) + sizeof(uint64));
-                    query << existingEntry << uint64(0);
+                    WorldPackets::Item::QueryItem query;
+                    query.itemEntry = existingEntry;
                     session->HandleItemQuerySingleOpcode(query);
                 }
             }
@@ -458,13 +457,13 @@ namespace
 
             if (!ItemScalingFormula::IsScalableEquipment(proto))
             {
-                handler->PSendSysMessage("|cffff8000Item %u '%s' is not scalable equipment.|r", itemId, proto->Name1.c_str());
+                handler->PSendSysMessage("|cffff8000Item %u '%s' is not scalable equipment.|r", itemId, proto->Name1);
                 return;
             }
 
-            if (proto->StartQuest != 0 || proto->ScriptId != 0)
+            if (proto->StartQuest != 0)
             {
-                handler->PSendSysMessage("|cffff8000Item %u '%s' is a quest-starting or scripted item and is preserved natively.|r", itemId, proto->Name1.c_str());
+                handler->PSendSysMessage("|cffff8000Item %u '%s' is a quest-starting item and is preserved natively.|r", itemId, proto->Name1);
                 return;
             }
 
@@ -473,7 +472,7 @@ namespace
                 ItemScalingFormula::IsNativeTargetMatch(proto, static_cast<uint8>(targetLvl), static_cast<uint8>(targetLvl), static_cast<uint8>(targetLvl)))
             {
                 handler->PSendSysMessage("|cffff8000Item %u '%s' (Native Lv %u) already matches target level %u and is preserved natively.|r",
-                    itemId, proto->Name1.c_str(), origRef, targetLvl);
+                    itemId, proto->Name1, origRef, targetLvl);
                 return;
             }
 
@@ -490,14 +489,14 @@ namespace
                 if (sItemScalingConfig->RandomSuffixMode == RandomSuffixScalingMode::Skip)
                 {
                     handler->PSendSysMessage("|cffff8000Item %u '%s' has random properties and RandomSuffix.Mode is Skip.|r",
-                        itemId, proto->Name1.c_str());
+                        itemId, proto->Name1);
                     return;
                 }
                 randomPropId = Item::GenerateItemRandomPropertyId(proto->ItemId);
                 if (randomPropId == 0 || !ItemScalingFormula::CanBakeRandomProperty(*proto, randomPropId))
                 {
                     handler->PSendSysMessage("|cffff8000Item %u '%s' rolled random property %d which cannot be baked.|r",
-                        itemId, proto->Name1.c_str(), randomPropId);
+                        itemId, proto->Name1, randomPropId);
                     return;
                 }
             }
@@ -518,14 +517,14 @@ namespace
             if (variantEntry != 0)
             {
                 handler->PSendSysMessage("|cff00ff00[ItemScaling] Loaded variant %u for '%s' (Base %u) -> Target Lv %u (Ilvl %u)|r",
-                    variantEntry, proto->Name1.c_str(), proto->ItemId, targetLvl, targetIlvl);
+                    variantEntry, proto->Name1, proto->ItemId, targetLvl, targetIlvl);
                 WorldSession* session = handler->GetSession();
                 if (session && session->GetPlayer() && session->GetPlayer()->IsInWorld())
                 {
                     if (!session->IsHeadless())
                     {
-                        WorldPacket query(CMSG_ITEM_QUERY_SINGLE, sizeof(uint32) + sizeof(uint64));
-                        query << variantEntry << uint64(0);
+                        WorldPackets::Item::QueryItem query;
+                        query.itemEntry = variantEntry;
                         session->HandleItemQuerySingleOpcode(query);
                     }
                     Item* added = session->GetPlayer()->AddItem(variantEntry, 1);
@@ -549,7 +548,7 @@ namespace
             else
             {
                 handler->PSendSysMessage("|cffff0000[ItemScaling] Failed to generate variant for '%s' (Base %u) at target level %u|r",
-                    proto->Name1.c_str(), proto->ItemId, targetLvl);
+                    proto->Name1, proto->ItemId, targetLvl);
             }
         }
     };

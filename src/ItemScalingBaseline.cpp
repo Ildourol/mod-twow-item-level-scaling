@@ -36,14 +36,13 @@ void ItemScalingBaseline::BuildBaseline(std::unordered_set<uint32> const* knownS
     std::unordered_set<uint32> const* activeSynthetic = knownSyntheticEntries;
     if (!activeSynthetic)
     {
-        QueryResult* variants = WorldDatabase.Query("SELECT variant_entry FROM scaled_item_variant");
+        auto variants = WorldDatabase.Query("SELECT variant_entry FROM scaled_item_variant");
         if (variants)
         {
             do
             {
                 syntheticEntries.insert(variants->Fetch()[0].GetUInt32());
             } while (variants->NextRow());
-            delete variants;
         }
         activeSynthetic = &syntheticEntries;
     }
@@ -80,7 +79,7 @@ void ItemScalingBaseline::BuildBaseline(std::unordered_set<uint32> const* knownS
     }
     else
     {
-        QueryResult* result = WorldDatabase.Query(
+        auto result = WorldDatabase.Query(
             "SELECT entry, class, quality, required_level, item_level, inventory_type "
             "FROM item_template WHERE class IN (2, 4) AND required_level BETWEEN 1 AND 80 AND item_level > 0 "
             "AND entry NOT IN (SELECT variant_entry FROM scaled_item_variant)"
@@ -110,7 +109,6 @@ void ItemScalingBaseline::BuildBaseline(std::unordered_set<uint32> const* knownS
                 buckets[lvl][quality][family].push_back(ilvl);
                 ++totalProcessed;
             } while (result->NextRow());
-            delete result;
         }
     }
 

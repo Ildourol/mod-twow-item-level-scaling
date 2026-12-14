@@ -12,6 +12,7 @@
 #include "ItemScalingRegistry.h"
 #include "ItemScalingSafety.h"
 #include "ItemScalingSnapshot.h"
+#include "ItemScalingTransaction.h"
 #include "Chat/Chat.h"
 #include "Creature.h"
 #include "GameObject.h"
@@ -22,6 +23,7 @@
 #include "Maps/MapManager.h"
 #include "ObjectAccessor.h"
 #include "ObjectMgr.h"
+#include "Packets/Item.h"
 #include "Protocol/Opcodes.h"
 #include "Player.h"
 #include "ScriptMgr.h"
@@ -32,9 +34,9 @@
 #include "Database/DatabaseEnv.h"
 #include "Database/QueryResult.h"
 #include "Database/DBCStores.h"
-#include "Database/SQLStorages.h"
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <locale>
@@ -108,7 +110,7 @@ namespace
         {
             return false;
         }
-        if (proto->Name1 != PlaceholderName || proto->Class != ITEM_CLASS_JUNK || proto->SubClass != 0 ||
+        if (!proto->Name1 || std::strcmp(proto->Name1, PlaceholderName) != 0 || proto->Class != ITEM_CLASS_JUNK || proto->SubClass != 0 ||
             proto->InventoryType != 0 || proto->ItemLevel != 0 || proto->RequiredLevel != 0 ||
             proto->RandomProperty != 0)
         {
@@ -124,12 +126,12 @@ namespace
         return true;
     }
 
-    // Read complete 130-column Turtle WoW item_template rows from staging so promoted entries
+    // Read VMaNGOS item_template rows from staging so promoted entries
     // can be hydrated in-place into ObjectMgr's pre-loaded ItemPrototype map on the same boot.
     bool LoadStagedItemsFromDB(std::vector<ItemPrototype>& outItems)
     {
         outItems.clear();
-        QueryResult* result = WorldDatabase.Query(
+        auto result = WorldDatabase.Query(
             "SELECT `entry`, `class`, `subclass`, `name`, `description`, `display_id`, `quality`, `flags`, "
             "`buy_count`, `buy_price`, `sell_price`, `inventory_type`, `allowable_class`, `allowable_race`, "
             "`item_level`, `required_level`, `required_skill`, `required_skill_rank`, `required_spell`, "
@@ -152,7 +154,7 @@ namespace
             "`bonding`, `page_text`, `page_language`, `page_material`, `start_quest`, `lock_id`, `material`, `sheath`, "
             "`random_property`, `set_id`, `max_durability`, `area_bound`, `map_bound`, `duration`, `bag_family`, "
             "`disenchant_id`, `food_type`, `min_money_loot`, `max_money_loot`, `wrapped_gift`, `extra_flags`, "
-            "`other_team_entry`, `script_name` "
+            "`other_team_entry` "
             "FROM `mod_item_level_scaling_staged_item`");
         if (!result)
         {
@@ -167,8 +169,8 @@ namespace
             item.ItemId = fields[0].GetUInt32();
             item.Class = fields[1].GetUInt8();
             item.SubClass = fields[2].GetUInt8();
-            item.Name1 = fields[3].GetCppString();
-            item.Description = fields[4].GetCppString();
+            item.Name1 = StoreItemScalingText(fields[3].GetCppString());
+            item.Description = StoreItemScalingText(fields[4].GetCppString());
             item.DisplayInfoID = fields[5].GetUInt32();
             item.Quality = fields[6].GetUInt8();
             item.Flags = fields[7].GetUInt32();
@@ -244,12 +246,10 @@ namespace
             item.WrappedGift = fields[126].GetUInt32();
             item.ExtraFlags = fields[127].GetUInt8();
             item.OtherTeamEntry = fields[128].GetUInt32();
-            item.ScriptId = sScriptMgr.GetScriptId(fields[129].GetString());
             item.Discovered = true;
             outItems.push_back(std::move(item));
         } while (result->NextRow());
 
-        delete result;
         return true;
     }
 
@@ -259,7 +259,7 @@ namespace
         placeholder.ItemId = entry;
         placeholder.Class = ITEM_CLASS_JUNK;
         placeholder.SubClass = 0;
-        placeholder.Name1 = PlaceholderName;
+        placeholder.Name1 = StoreItemScalingText(PlaceholderName);
         placeholder.BuyCount = 1;
         placeholder.Stackable = 1;
         placeholder.AllowableClass = 0xFFFFFFFFu;
@@ -380,7 +380,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
     WorldDatabase.DirectExecute("CREATE TABLE IF NOT EXISTS `mod_item_level_scaling_staged_variant` LIKE `scaled_item_variant`");
 
     // Ensure staging and slot tables use InnoDB even if item_template was previously MyISAM.
-    QueryResult* tableEngines = WorldDatabase.Query(
+    auto tableEngines = WorldDatabase.Query(
         "SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() "
         "AND TABLE_NAME IN ('mod_item_level_scaling_slot','mod_item_level_scaling_staged_item','mod_item_level_scaling_staged_variant')");
     if (tableEngines)
@@ -394,7 +394,6 @@ bool ItemScalingLive::RecoverStagedTemplates()
                 nonInno.push_back(f[0].GetCppString());
             }
         } while (tableEngines->NextRow());
-        delete tableEngines;
 
         for (std::string const& tbl : nonInno)
         {
@@ -410,7 +409,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
         }
     }
 
-    QueryResult* engines = WorldDatabase.Query(
+    auto engines = WorldDatabase.Query(
         "SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND ENGINE='InnoDB' "
         "AND TABLE_NAME IN ('item_template','scaled_item_variant','mod_item_level_scaling_slot',"
         "'mod_item_level_scaling_staged_item','mod_item_level_scaling_staged_variant')");
@@ -420,7 +419,6 @@ bool ItemScalingLive::RecoverStagedTemplates()
         return false;
     }
     uint32 innoCount = engines->Fetch()[0].GetUInt32();
-    delete engines;
     if (innoCount != 5)
     {
         sLog.outError("[ItemScaling] Live staging requires all 5 item scaling tables to use InnoDB (found %u/5).", innoCount);
@@ -428,7 +426,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
     }
 
     // SELECT * promotion requires identical column order, types, and nullability.
-    QueryResult* columns = WorldDatabase.Query(
+    auto columns = WorldDatabase.Query(
         "SELECT TABLE_NAME,COLUMN_NAME,COLUMN_TYPE,IS_NULLABLE FROM information_schema.COLUMNS "
         "WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('item_template','scaled_item_variant',"
         "'mod_item_level_scaling_staged_item','mod_item_level_scaling_staged_variant') "
@@ -448,7 +446,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
             column[2].GetCppString(),
             column[3].GetCppString());
     } while (columns->NextRow());
-    delete columns;
+    columns.reset();
 
     if (schemas["item_template"] != schemas[SnapshotTable] ||
         schemas["scaled_item_variant"] != schemas[MappingTable])
@@ -458,7 +456,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
     }
 
     // Verify complete ownership and payload parity before modifying any placeholder row.
-    QueryResult* counts = WorldDatabase.Query(
+    auto counts = WorldDatabase.Query(
         "SELECT (SELECT COUNT(*) FROM mod_item_level_scaling_staged_item),"
         "(SELECT COUNT(*) FROM mod_item_level_scaling_staged_variant),"
         "(SELECT COUNT(*) FROM mod_item_level_scaling_staged_item s "
@@ -479,7 +477,6 @@ bool ItemScalingLive::RecoverStagedTemplates()
     uint64 stagedItems = countFields[0].GetUInt64();
     uint64 stagedVariants = countFields[1].GetUInt64();
     uint64 validPairs = countFields[2].GetUInt64();
-    delete counts;
 
     if (stagedItems != stagedVariants || stagedItems != validPairs)
     {
@@ -525,7 +522,7 @@ bool ItemScalingLive::RecoverStagedTemplates()
             return false;
         }
 
-        QueryResult* remaining = WorldDatabase.Query(
+        auto remaining = WorldDatabase.Query(
             "SELECT (SELECT COUNT(*) FROM mod_item_level_scaling_staged_item)+"
             "(SELECT COUNT(*) FROM mod_item_level_scaling_staged_variant)");
         if (!remaining)
@@ -533,7 +530,6 @@ bool ItemScalingLive::RecoverStagedTemplates()
             return false;
         }
         uint64 left = remaining->Fetch()[0].GetUInt64();
-        delete remaining;
         if (left != 0)
         {
             sLog.outError("[ItemScaling] Live staging tables were not cleared after promotion (%llu rows left).",
@@ -558,13 +554,12 @@ bool ItemScalingLive::RecoverStagedTemplates()
             static_cast<unsigned long long>(stagedItems), hydrated);
     }
 
-    QueryResult* abandoned = WorldDatabase.Query("SELECT COUNT(*) FROM mod_item_level_scaling_slot WHERE assigned<>0");
+    auto abandoned = WorldDatabase.Query("SELECT COUNT(*) FROM mod_item_level_scaling_slot WHERE assigned<>0");
     if (!abandoned)
     {
         return false;
     }
     uint64 abandonedCount = abandoned->Fetch()[0].GetUInt64();
-    delete abandoned;
 
     if (abandonedCount != 0)
     {
@@ -585,7 +580,7 @@ bool ItemScalingLive::ReserveSlots()
         _impl->reserved.clear();
     }
 
-    QueryResult* existing = WorldDatabase.Query("SELECT entry FROM mod_item_level_scaling_slot WHERE assigned=0 ORDER BY entry");
+    auto existing = WorldDatabase.Query("SELECT entry FROM mod_item_level_scaling_slot WHERE assigned=0 ORDER BY entry");
     if (existing)
     {
         std::lock_guard<std::mutex> lock(_impl->mutex);
@@ -596,7 +591,7 @@ bool ItemScalingLive::ReserveSlots()
             _impl->owned.insert(entry);
             _impl->reserved.insert(entry);
         } while (existing->NextRow());
-        delete existing;
+        existing.reset();
     }
 
     std::size_t currentCount = 0;
@@ -605,7 +600,7 @@ bool ItemScalingLive::ReserveSlots()
         currentCount = _impl->slots.size();
     }
 
-    QueryResult* ownedCheck = WorldDatabase.Query(
+    auto ownedCheck = WorldDatabase.Query(
         "SELECT COUNT(*) FROM mod_item_level_scaling_slot p JOIN item_template i ON i.entry=p.entry "
         "WHERE p.assigned=0 AND i.name='ItemScaling reserved' AND i.class=15 AND i.subclass=0 "
         "AND i.inventory_type=0 AND i.item_level=0 AND i.required_level=0 AND i.random_property=0 "
@@ -616,7 +611,6 @@ bool ItemScalingLive::ReserveSlots()
         return false;
     }
     uint64 validOwned = ownedCheck->Fetch()[0].GetUInt64();
-    delete ownedCheck;
 
     if (validOwned != currentCount)
     {
@@ -630,7 +624,7 @@ bool ItemScalingLive::ReserveSlots()
         return true;
     }
 
-    QueryResult* high = WorldDatabase.Query(
+    auto high = WorldDatabase.Query(
         "SELECT GREATEST((SELECT COALESCE(MAX(entry),0) FROM item_template),"
         "(SELECT COALESCE(MAX(entry),0) FROM mod_item_level_scaling_slot)),"
         "(SELECT COALESCE(MAX(variant_entry),0) FROM scaled_item_variant)");
@@ -641,7 +635,6 @@ bool ItemScalingLive::ReserveSlots()
 
     uint64 highest = high->Fetch()[0].GetUInt64();
     uint64 highestVariant = high->Fetch()[1].GetUInt64();
-    delete high;
 
     uint64 next = ItemScalingSafety::AllocationStart(highest, highestVariant,
         sItemScalingConfig->AutoSyntheticEntry, sItemScalingConfig->SyntheticEntryStart,
@@ -691,7 +684,7 @@ bool ItemScalingLive::ReserveSlots()
             return false;
         }
 
-        QueryResult* verify = WorldDatabase.Query(
+        auto verify = WorldDatabase.Query(
             "SELECT COUNT(*) FROM mod_item_level_scaling_slot p JOIN item_template i ON i.entry=p.entry "
             "WHERE p.assigned=0 AND i.name='ItemScaling reserved'");
         if (!verify)
@@ -699,7 +692,6 @@ bool ItemScalingLive::ReserveSlots()
             return false;
         }
         uint64 verifiedCount = verify->Fetch()[0].GetUInt64();
-        delete verify;
 
         if (verifiedCount != currentCount + added.size())
         {
@@ -891,7 +883,7 @@ uint32 ItemScalingLive::FindOrRequest(ItemPrototype const& base, VariantKey cons
     scaledProto.Discovered = true;
 
     if (!ItemScalingFormula::IsValidBakedTemplate(base, scaledProto, key.randomPropertyId) ||
-        scaledProto.Name1.size() > 255 || scaledProto.ScriptId != 0)
+        !scaledProto.Name1 || std::strlen(scaledProto.Name1) > 255)
     {
         std::lock_guard<std::mutex> lock(_impl->mutex);
         _impl->failedKeys.insert(key);
@@ -961,7 +953,7 @@ uint32 ItemScalingLive::FindOrRequest(ItemPrototype const& base, VariantKey cons
     if (sItemScalingConfig->Debug)
     {
         sLog.outString("[ItemScaling] Live-published variant %u for '%s' (Base %u) -> Target Lv %u (Ilvl %u, ReqLv %u).",
-            slotEntry, base.Name1.c_str(), base.ItemId,
+            slotEntry, base.Name1, base.ItemId,
             key.targetEffectiveLevel, key.targetItemLevel, key.requiredLevel);
     }
 
@@ -1232,7 +1224,7 @@ bool ItemScalingLive::Impl::LoadCatalogue()
     Graph creatureLoot, chestLoot, references;
     auto load = [](char const* table, Graph& graph)
     {
-        QueryResult* result = WorldDatabase.PQuery("SELECT entry, item, mincountOrRef FROM %s WHERE ChanceOrQuestChance >= 0", table);
+        auto result = WorldDatabase.PQuery("SELECT entry, item, mincountOrRef FROM %s WHERE ChanceOrQuestChance >= 0", table);
         if (result)
         {
             do
@@ -1243,7 +1235,6 @@ bool ItemScalingLive::Impl::LoadCatalogue()
                 int32 mincountOrRef = fields[2].GetInt32();
                 graph[entry].emplace_back(item, mincountOrRef);
             } while (result->NextRow());
-            delete result;
         }
     };
 
@@ -1307,7 +1298,7 @@ bool ItemScalingLive::Impl::LoadCatalogue()
             "JOIN creature ON creature.id = creature_template.entry "
             "WHERE creature.map IN (" + instanceMapFilter + ") AND creature_template.loot_id <> 0";
 
-        QueryResult* creatures = WorldDatabase.Query(creatureQuery.c_str());
+        auto creatures = WorldDatabase.Query(creatureQuery.c_str());
         if (creatures)
         {
             do
@@ -1329,7 +1320,6 @@ bool ItemScalingLive::Impl::LoadCatalogue()
                     catalogue[map].push_back({entry, false, std::move(items)});
                 }
             } while (creatures->NextRow());
-            delete creatures;
         }
 
         std::string chestQuery =
@@ -1337,7 +1327,7 @@ bool ItemScalingLive::Impl::LoadCatalogue()
             "JOIN gameobject ON gameobject.id = gameobject_template.entry "
             "WHERE gameobject_template.type = 3 AND gameobject.map IN (" + instanceMapFilter + ") AND gameobject_template.data1 <> 0";
 
-        QueryResult* chests = WorldDatabase.Query(chestQuery.c_str());
+        auto chests = WorldDatabase.Query(chestQuery.c_str());
         if (chests)
         {
             do
@@ -1352,12 +1342,11 @@ bool ItemScalingLive::Impl::LoadCatalogue()
                     catalogue[map].push_back({entry, true, std::move(items)});
                 }
             } while (chests->NextRow());
-            delete chests;
         }
     }
 
     enchantments.clear();
-    QueryResult* ench = WorldDatabase.Query("SELECT entry, ench FROM item_enchantment_template WHERE chance > 0");
+    auto ench = WorldDatabase.Query("SELECT entry, ench FROM item_enchantment_template WHERE chance > 0");
     if (ench)
     {
         do
@@ -1367,7 +1356,6 @@ bool ItemScalingLive::Impl::LoadCatalogue()
             int32 property = fields[1].GetInt32();
             enchantments[entry].push_back(property);
         } while (ench->NextRow());
-        delete ench;
     }
 
     return true;
@@ -1522,18 +1510,8 @@ void ItemScalingLive::Update(uint32 diff)
             ++_impl->failures;
         };
 
-        // SerialId 2 serializes live staging transactions on one DB worker without colliding with cold persistence (serialId 1).
-        if (!WorldDatabase.BeginTransaction(2))
+        if (!WorldDatabase)
         {
-            markDispatchFailed();
-            continue;
-        }
-
-        if (!WorldDatabase.Execute(itemSql.c_str()) ||
-            !WorldDatabase.Execute(mappingSql.c_str()) ||
-            !WorldDatabase.PExecute("UPDATE %s SET assigned=1 WHERE entry=%u AND assigned=0", SlotTable, task.scaled.ItemId))
-        {
-            WorldDatabase.RollbackTransaction();
             markDispatchFailed();
             continue;
         }
@@ -1573,11 +1551,12 @@ void ItemScalingLive::Update(uint32 diff)
             }
         };
 
-        if (!WorldDatabase.CommitTransaction(&callback))
-        {
-            WorldDatabase.RollbackTransaction();
-            markDispatchFailed();
-        }
+        auto transaction = std::make_unique<ItemScalingTransaction>(2, std::move(callback));
+        transaction->AddStatement(itemSql);
+        transaction->AddStatement(mappingSql);
+        transaction->AddStatement(std::string("UPDATE ") + SlotTable + " SET assigned=1 WHERE entry=" +
+            std::to_string(task.scaled.ItemId) + " AND assigned=0");
+        WorldDatabase.AddToSerialDelayQueue(transaction.release());
     }
 
     // 2. Mode 1 prewarm + visit pruning for unloaded instances.
@@ -1726,8 +1705,8 @@ void ItemScalingLive::Update(uint32 diff)
             }
             for (uint32 publishedEntry : publishedEntries)
             {
-                WorldPacket queryPacket(CMSG_ITEM_QUERY_SINGLE, sizeof(uint32) + sizeof(uint64));
-                queryPacket << publishedEntry << uint64(0);
+                WorldPackets::Item::QueryItem queryPacket;
+                queryPacket.itemEntry = publishedEntry;
                 player->GetSession()->HandleItemQuerySingleOpcode(queryPacket);
             }
             if (go)
@@ -1753,8 +1732,8 @@ void ItemScalingLive::Update(uint32 diff)
         {
             if (player->IsInWorld() && player->GetSession() && !IsReserved(entry))
             {
-                WorldPacket packet(CMSG_ITEM_QUERY_SINGLE, sizeof(uint32) + sizeof(uint64));
-                packet << entry << uint64(0);
+                WorldPackets::Item::QueryItem packet;
+                packet.itemEntry = entry;
                 player->GetSession()->HandleItemQuerySingleOpcode(packet);
             }
         }

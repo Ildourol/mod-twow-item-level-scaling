@@ -296,15 +296,15 @@ static uint8 ResolveEffectiveCreatureLevel(
 
         if (creature)
         {
-            isRaidBoss = map->IsRaid() && (creature->IsWorldBoss() || (cInfo && (cInfo->rank >= CREATURE_ELITE_WORLDBOSS || (cInfo->flags_extra & CREATURE_FLAG_EXTRA_INSTANCE_BIND))));
+            isRaidBoss = map->IsRaid() && (creature->IsWorldBoss() || (cInfo && (cInfo->rank >= CREATURE_ELITE_WORLDBOSS || (cInfo->static_flags2 & CREATURE_STATIC_FLAG_2_LOCK_TAPPERS_TO_RAID_ON_DEATH))));
             isDungeonBoss = map->IsDungeon() && (creature->IsWorldBoss() || (cInfo && cInfo->rank >= CREATURE_ELITE_ELITE));
         }
         else if (cInfo)
         {
             isRaidBoss = map->IsRaid() && (cInfo->rank >= CREATURE_ELITE_WORLDBOSS ||
-                         (cInfo->flags_extra & CREATURE_FLAG_EXTRA_INSTANCE_BIND));
+                         (cInfo->static_flags2 & CREATURE_STATIC_FLAG_2_LOCK_TAPPERS_TO_RAID_ON_DEATH));
             isDungeonBoss = map->IsDungeon() && (cInfo->rank >= CREATURE_ELITE_ELITE ||
-                            (cInfo->flags_extra & CREATURE_FLAG_EXTRA_INSTANCE_BIND));
+                            (cInfo->static_flags2 & CREATURE_STATIC_FLAG_2_LOCK_TAPPERS_TO_RAID_ON_DEATH));
         }
 
         if (isRaidBoss)
@@ -518,7 +518,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             continue;
         }
 
-        if (baseProto->StartQuest != 0 || baseProto->ScriptId != 0)
+        if (baseProto->StartQuest != 0)
         {
             continue;
         }
@@ -534,7 +534,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (Quality %u not enabled)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), baseProto->Quality);
+                    baseProto->ItemId, baseProto->Name1, baseProto->Quality);
             }
             continue;
         }
@@ -544,7 +544,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (Item ID explicitly excluded)",
-                    baseProto->ItemId, baseProto->Name1.c_str());
+                    baseProto->ItemId, baseProto->Name1);
             }
             continue;
         }
@@ -581,7 +581,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Preserved native item %u '%s' (Native level %u matches target %u/bracket %u/player %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
+                    baseProto->ItemId, baseProto->Name1, origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
             }
             continue;
         }
@@ -591,7 +591,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (ScaleDown disabled: lTarget %u < origRef %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), effectiveTarget, origRefLevel);
+                    baseProto->ItemId, baseProto->Name1, effectiveTarget, origRefLevel);
             }
             continue;
         }
@@ -600,7 +600,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Skipped item %u '%s' (ScaleUp disabled: lTarget %u > origRef %u)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), effectiveTarget, origRefLevel);
+                    baseProto->ItemId, baseProto->Name1, effectiveTarget, origRefLevel);
             }
             continue;
         }
@@ -611,7 +611,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Item %u '%s' baseline ilvl %u matches target %u (No stat delta)",
-                    baseProto->ItemId, baseProto->Name1.c_str(), baseProto->ItemLevel, targetIlvl);
+                    baseProto->ItemId, baseProto->Name1, baseProto->ItemLevel, targetIlvl);
             }
             continue;
         }
@@ -639,7 +639,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
                 if (sItemScalingConfig->Debug && !prewarm)
                 {
                     sLog.outString("[ItemScaling] Skipped item %u '%s' (Random suffix %d cannot be baked)",
-                        baseProto->ItemId, baseProto->Name1.c_str(), randomPropId);
+                        baseProto->ItemId, baseProto->Name1, randomPropId);
                 }
                 continue;
             }
@@ -648,7 +648,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
         if (sItemScalingConfig->Debug && !prewarm)
         {
             sLog.outString("[ItemScaling] Scaling item %u '%s' (Native Lv %u, Ilvl %u) -> Target Level %u (Ilvl %u)",
-                baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, baseProto->ItemLevel, effectiveTarget, targetIlvl);
+                baseProto->ItemId, baseProto->Name1, origRefLevel, baseProto->ItemLevel, effectiveTarget, targetIlvl);
         }
 
         uint32 variantEntry = sItemScalingRegistry->FindOrRequestVariant(
@@ -665,7 +665,7 @@ void ItemScalingLootScript::PrepareLoot(Loot* loot, Player* lootOwner, Creature 
             if (sItemScalingConfig->Debug && !prewarm)
             {
                 sLog.outString("[ItemScaling] Scaled loot item %u -> variant %u for '%s'",
-                    item.itemid, variantEntry, baseProto->Name1.c_str());
+                    item.itemid, variantEntry, baseProto->Name1);
             }
             item.itemid = variantEntry;
             if (randomPropId != 0)
@@ -774,7 +774,7 @@ void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& l
         return;
     }
 
-    if (baseProto->StartQuest != 0 || baseProto->ScriptId != 0)
+    if (baseProto->StartQuest != 0)
     {
         return;
     }
@@ -790,7 +790,7 @@ void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& l
         if (sItemScalingConfig->Debug)
         {
             sLog.outString("[ItemScaling] Skipped item %u '%s' (Quality %u not enabled)",
-                baseProto->ItemId, baseProto->Name1.c_str(), baseProto->Quality);
+                baseProto->ItemId, baseProto->Name1, baseProto->Quality);
         }
         return;
     }
@@ -800,7 +800,7 @@ void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& l
         if (sItemScalingConfig->Debug)
         {
             sLog.outString("[ItemScaling] Skipped item %u '%s' (Item ID explicitly excluded)",
-                baseProto->ItemId, baseProto->Name1.c_str());
+                baseProto->ItemId, baseProto->Name1);
         }
         return;
     }
@@ -873,7 +873,7 @@ void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& l
         if (sItemScalingConfig->Debug)
         {
             sLog.outString("[ItemScaling] Preserved native item %u '%s' (Native level %u matches target %u/bracket %u/player %u)",
-                baseProto->ItemId, baseProto->Name1.c_str(), origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
+                baseProto->ItemId, baseProto->Name1, origRefLevel, effectiveRequested, effectiveTarget, highestRealPlayerLevel);
         }
         return;
     }
@@ -923,7 +923,7 @@ void ItemScalingLootScript::ScaleLootStoreItem(LootStoreItem& storeItem, Loot& l
         if (sItemScalingConfig->Debug)
         {
             sLog.outString("[ItemScaling] Intercepted loot item %u '%s' -> variant %u (Target Lv %u, Ilvl %u)",
-                storeItem.itemid, baseProto->Name1.c_str(), variantEntry, effectiveTarget, targetIlvl);
+                storeItem.itemid, baseProto->Name1, variantEntry, effectiveTarget, targetIlvl);
         }
         storeItem.itemid = variantEntry;
     }
@@ -1075,28 +1075,11 @@ namespace
         }
     };
 
-    class ItemScalingSessionScript : public WorldSessionScript
-    {
-    public:
-        explicit ItemScalingSessionScript(WorldSession* session) : m_session(session) {}
-
-        void OnLoot(ObjectGuid /*guid*/, LootType /*lootType*/) override
-        {
-            // Chest loot is already scaled once during Loot::FillLoot via ItemScalingUniversalLootScript::OnBeforeLootItemAdded.
-            // Re-evaluating on OnLoot would re-roll variance when a second player reopens the same chest.
-        }
-
-    private:
-        WorldSession* m_session;
-    };
-
     class ItemScalingPlayerScript : public PlayerScript
     {
     public:
         ItemScalingPlayerScript() : PlayerScript("ItemScalingPlayerScript", {
-            PLAYERHOOK_ON_CREATURE_KILL,
-            PLAYERHOOK_ON_LOGIN,
-            PLAYERHOOK_ON_LOGOUT
+            PLAYERHOOK_ON_CREATURE_KILL
         }) {}
 
         void OnCreatureKill(Player* killer, Creature* killed) override
@@ -1129,29 +1112,6 @@ namespace
             ItemScalingLootScript::PrepareLoot(&killed->loot, killer, killed);
         }
 
-        void OnLogin(Player* player) override
-        {
-            if (player && player->GetSession())
-            {
-                if (!player->GetSession()->GetScriptByName("ItemScalingSessionScript"))
-                {
-                    player->GetSession()->AddScript("ItemScalingSessionScript", new ItemScalingSessionScript(player->GetSession()));
-                }
-            }
-        }
-
-        void OnLogout(Player* player) override
-        {
-            if (player && player->GetSession())
-            {
-                WorldSessionScript* script = player->GetSession()->GetScriptByName("ItemScalingSessionScript");
-                if (script)
-                {
-                    player->GetSession()->scripts.erase("ItemScalingSessionScript");
-                    delete script;
-                }
-            }
-        }
     };
 }
 
