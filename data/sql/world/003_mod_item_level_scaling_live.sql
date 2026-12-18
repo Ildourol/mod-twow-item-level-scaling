@@ -1,6 +1,6 @@
 --
 -- mod-twow-item-level-scaling: Durable reservations and staging for live publication.
--- Apply after the world item_template schema and scaled_item_variant.sql.
+-- Apply after the world item_template schema and 002_scaled_item_variant.sql.
 --
 
 CREATE TABLE IF NOT EXISTS `mod_item_level_scaling_slot` (
