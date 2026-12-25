@@ -309,13 +309,17 @@ static uint8 ResolveEffectiveCreatureLevel(
 
         if (isRaidBoss)
         {
-            uint32 raidCeil = sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", 3);
-            bossOffset = static_cast<uint8>(raidCeil > 0 ? raidCeil : 3);
+            uint32 const raidCeil = sItemScalingConfig->UseAutoBalanceSettings
+                ? static_cast<uint32>(std::max(0, sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Raids", 3)))
+                : 3u;
+            bossOffset = static_cast<uint8>(std::clamp<uint32>(raidCeil > 0 ? raidCeil : 3u, 0, 80));
         }
         else if (isDungeonBoss)
         {
-            uint32 dungCeil = sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", 2);
-            bossOffset = static_cast<uint8>(dungCeil > 0 ? dungCeil : 2);
+            uint32 const dungCeil = sItemScalingConfig->UseAutoBalanceSettings
+                ? static_cast<uint32>(std::max(0, sConfig.GetIntDefault("AutoBalance.LevelScaling.DynamicLevel.Ceiling.Dungeons", 2)))
+                : 2u;
+            bossOffset = static_cast<uint8>(std::clamp<uint32>(dungCeil > 0 ? dungCeil : 2u, 0, 80));
         }
     }
 

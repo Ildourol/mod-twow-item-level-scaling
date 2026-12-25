@@ -413,6 +413,8 @@ void ItemScalingConfig::Load(bool reload)
             Method = SCALING_METHOD_FIXED;
         else if (abMethod == "dynamic")
             Method = SCALING_METHOD_DYNAMIC;
+        else if (abMethod == "hybrid")
+            sLog.outString("[ItemScaling] AutoBalance.LevelScaling.Method=hybrid is AutoBalance-only; keeping ItemScaling's own scaling method.");
 
         if (!sConfig.GetStringDefault("AutoBalance.LevelScaling.DynamicLevel.Floor.Dungeons", "").empty())
         {

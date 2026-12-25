@@ -330,10 +330,14 @@ ItemScaling.Dynamic.Ceiling.Variance.Raid40M = ""
 # Format: "MapID SkipHigher SkipLower Ceiling Floor" or "MapID Ceiling Floor"
 ItemScaling.Dynamic.PerInstance = ""
 
-# Adopt AutoBalance.LevelScaling.Method and DynamicLevel.Floor/Ceiling offsets
-# for Dungeons, HeroicDungeons, Raids, and HeroicRaids when present.
+# Adopt AutoBalance.LevelScaling.Method (fixed/dynamic only; AutoBalance's stock
+# "hybrid" method is not representable here and keeps ItemScaling's own method)
+# and DynamicLevel.Floor/Ceiling offsets for Dungeons, HeroicDungeons, Raids,
+# and HeroicRaids when present.
 # Imported category offsets also apply to their raid sizes or dungeon expansions.
 # ItemScaling.Dynamic.PerInstance takes precedence over AutoBalance map overrides.
+# Safe to leave 0 (default) when both modules are enabled; set 1 only when you
+# want item target offsets to mirror the AutoBalance.conf values/PerInstance list.
 ItemScaling.UseAutoBalanceSettings = 0
 
 ###################################################################################################
