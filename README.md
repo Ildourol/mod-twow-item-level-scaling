@@ -14,3 +14,7 @@ Adapts eligible dungeon and raid drops to encounter or party level. Loaded varia
 Use `.itemscaling status` for diagnostics and `.itemscaling preview <itemId> <targetLevel>` to inspect the result. Configure level calculation, eligible loot and bot participation in the template.
 
 Review the bundled storage-engine SQL before applying it. It converts `item_template` to InnoDB. `ItemScaling.RealPlayersOnly` controls whether headless bots count toward party-based scaling.
+
+## License
+
+This module is licensed under the **GNU General Public License v2 or later (`GPL-2.0-or-later`)**, matching `Ildourol/core`. See [LICENSE](LICENSE) for the full text.
